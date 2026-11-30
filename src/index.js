@@ -196,12 +196,15 @@ async function votar(request, env) {
   if (!lugar) return { ok: false, mensaje: 'Ese sitio ya no está en el mapa.' };
 
   // Un voto por persona y por sitio, sin importar desde cuántos teléfonos entre.
+  // La comprobación y la escritura van en una sola sentencia: dos peticiones simultáneas
+  // con teléfonos distintos no pueden dejar dos votos de la misma cuenta.
   if (await env.DB.prepare('SELECT 1 FROM votos WHERE id_lugar = ? AND id_perfil = ? LIMIT 1').bind(idLugar, perfil.id).first()) {
     return { ok: false, yaVoto: true, lugar, mensaje: 'Ya votaste por este sitio.' };
   }
   const r = await env.DB.prepare(
-    'INSERT OR IGNORE INTO votos (id_lugar, plato, fecha, id_dispositivo, ip_hash, id_perfil, origen) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).bind(idLugar, PLATO, ahora(), idDispositivo, control.ipHash, perfil.id, origenDe(cuerpo)).run();
+    'INSERT OR IGNORE INTO votos (id_lugar, plato, fecha, id_dispositivo, ip_hash, id_perfil, origen) ' +
+    'SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM votos WHERE id_lugar = ? AND id_perfil = ?)'
+  ).bind(idLugar, PLATO, ahora(), idDispositivo, control.ipHash, perfil.id, origenDe(cuerpo), idLugar, perfil.id).run();
 
   if (!r.meta.changes) return { ok: false, yaVoto: true, lugar, mensaje: 'Ya votaste por este sitio desde este teléfono.' };
 
