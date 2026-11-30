@@ -41,9 +41,11 @@ CREATE TABLE IF NOT EXISTS votos (
   id_dispositivo TEXT NOT NULL,
   ip_hash TEXT,
   id_perfil TEXT,                        -- vacío solo en votos viejos, de antes de exigir cuenta
+  origen TEXT,                           -- 'qr' si llegó desde el afiche del local; NULL si no
   PRIMARY KEY (id_lugar, id_dispositivo)
 );
 CREATE INDEX IF NOT EXISTS idx_votos_perfil ON votos(id_lugar, id_perfil);
+CREATE INDEX IF NOT EXISTS idx_votos_quien ON votos(id_perfil, fecha);
 
 -- Listas editoriales (las carga el equipo desde la consola de D1).
 CREATE TABLE IF NOT EXISTS listas (
@@ -92,7 +94,8 @@ CREATE TABLE IF NOT EXISTS entradas (
   resena TEXT,                           -- máximo 500 caracteres
   creado TEXT NOT NULL,
   ip_hash TEXT,
-  id_perfil TEXT                         -- cuenta autora (NULL solo en datos viejos sin cuenta)
+  id_perfil TEXT,                        -- cuenta autora (NULL solo en datos viejos sin cuenta)
+  origen TEXT                            -- 'qr' si llegó desde el afiche del local; NULL si no
 );
 CREATE INDEX IF NOT EXISTS idx_entradas_dispositivo ON entradas(id_dispositivo);
 CREATE INDEX IF NOT EXISTS idx_entradas_perfil ON entradas(id_perfil, id_lugar);
@@ -117,7 +120,8 @@ CREATE TABLE IF NOT EXISTS perfiles (
   codigo TEXT NOT NULL UNIQUE,           -- código de invitación (?amigo=CODIGO)
   creado TEXT NOT NULL,
   cuatro TEXT,                           -- "Mis favoritos": JSON con 4 ids de lugar o null
-  avatar TEXT                            -- JSON {p: personaje, g: gesto 0|1, f: color, frase}
+  avatar TEXT,                           -- JSON {p: personaje, g: gesto 0|1, f: color, frase}
+  en_ranking INTEGER NOT NULL DEFAULT 1  -- 0 = no aparece en la Muela de oro general (entre amigos sí)
 );
 
 CREATE TABLE IF NOT EXISTS cuentas (
@@ -125,7 +129,7 @@ CREATE TABLE IF NOT EXISTS cuentas (
   usuario TEXT NOT NULL UNIQUE,          -- minúsculas, 3 a 20 caracteres [a-z0-9._]
   clave_hash TEXT NOT NULL,              -- PBKDF2-SHA256, 100.000 iteraciones
   sal TEXT NOT NULL,                     -- sal aleatoria por usuario
-  correo TEXT,                           -- opcional, solo para el correo del resumen
+  correo TEXT,                           -- opcional: correo del resumen y recuperar la contraseña
   avisar INTEGER NOT NULL DEFAULT 0,     -- 1 = quiere el correo del resumen
   avisado TEXT,                          -- cuándo se le mandó ('enviando' mientras sale, 'sin-datos' si no tenía nada)
   creado TEXT NOT NULL,
@@ -141,6 +145,16 @@ CREATE TABLE IF NOT EXISTS sesiones (
   vence TEXT NOT NULL                    -- 180 días. La limpieza diaria borra las vencidas.
 );
 CREATE INDEX IF NOT EXISTS idx_sesiones_perfil ON sesiones(id_perfil);
+
+-- Enlaces para recuperar la contraseña: sirven una sola vez y vencen a los 30 minutos.
+CREATE TABLE IF NOT EXISTS recuperaciones (
+  token_hash TEXT PRIMARY KEY,           -- SHA-256 del enlace; el enlace nunca se guarda
+  id_perfil TEXT NOT NULL,
+  creado TEXT NOT NULL,
+  vence TEXT NOT NULL,                   -- ISO UTC. La limpieza diaria borra los vencidos.
+  usado TEXT                             -- cuándo se usó (después ya no sirve)
+);
+CREATE INDEX IF NOT EXISTS idx_recuperaciones_perfil ON recuperaciones(id_perfil);
 
 -- Navegadores unidos a una cuenta. Solo sirve para pasarle a su dueño lo que anotó sin cuenta en ese
 -- navegador. Un navegador nunca cambia de dueño. Ya no da permiso de leer ni de escribir nada.

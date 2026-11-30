@@ -30,6 +30,8 @@
     "TURNSTILE_SITE_KEY": "",
     // Correo del resumen del 31 de diciembre. Vacías = no se manda nada.
     // URL_APP: dirección pública de la app. CORREO_DESDE: por ejemplo "Apetitosos <hola@tudominio.co>".
+    // URL_APP también va en los QR de los afiches y en la imagen del resumen. Con el dominio nuevo: "https://tudominio.co/".
+    // Con RESEND_API_KEY (secreto) y CORREO_DESDE se activa también "¿Olvidaste tu contraseña?".
     "URL_APP": "",
     "CORREO_DESDE": "",
     // Aliado comercial ("Con el apoyo de"): en la bienvenida, el banner de temporada, el mapa y el pie.

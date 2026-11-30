@@ -848,6 +848,7 @@ function pintarLugar() {
   const n = l.probados || 0;
   $('l-probados').textContent = n === 0 ? 'Nadie lo ha anotado todavía' : (n === 1 ? '1 persona lo probó' : n + ' personas lo probaron');
   $('l-llegar').href = 'https://www.google.com/maps/dir/?api=1&travelmode=walking&destination=' + encodeURIComponent(l.lat + ',' + l.lng);
+  $('l-afiche').href = '/afiche.html?lugar=' + encodeURIComponent(l.id) + (CONFIG.aliado && !CONFIG.aliadoReal ? '&aliado=alpina' : '');
 }
 async function votarAbierto() {
   const lugar = lugarAbierto;
@@ -855,13 +856,13 @@ async function votarAbierto() {
   const b = $('l-votar');
   b.disabled = true; b.textContent = 'Contando tu voto…';
   try {
-    const r = await pedir('/api/votar', { idLugar: lugar.id, idDispositivo, token: await tokenCaptcha() });
+    const r = await pedir('/api/votar', { idLugar: lugar.id, idDispositivo, token: await tokenCaptcha(), origen: origenVisita() });
     if (respuestaSinSesion(r, 'votar')) return;
     if (r.ok || r.yaVoto) {
       marcarVotado(lugar.id);
       guardarLugar(r.lugar);
       if (r.ok) {
-        celebrar();
+        celebrar(); muelaVieja();
         const m = marcadores.get(lugar.id); if (m) m.rebotar();
         avisar('¡Voto contado! ' + r.lugar.nombre + ' suma ' + r.lugar.votos + (r.lugar.votos === 1 ? ' voto.' : ' votos.'));
       } else avisar(r.mensaje);
@@ -1013,12 +1014,13 @@ async function guardarAnotacion() {
   if (modoDemo) { avisar('Esto es una demostración: no se guarda.'); return; }
   const g = $('a-guardar'); g.disabled = true; g.textContent = 'Anotando…';
   try {
-    const r = await pedir('/api/anotar', { id: a.id || undefined, idDispositivo, idLugar: a.idLugar, cal: a.cal, fecha: a.fecha, volveria: a.volveria, resena: $('a-resena').value.trim() });
+    const r = await pedir('/api/anotar', { id: a.id || undefined, idDispositivo, idLugar: a.idLugar, cal: a.cal, fecha: a.fecha, volveria: a.volveria, resena: $('a-resena').value.trim(), origen: origenVisita() });
     if (respuestaSinSesion(r, 'anotar tus buñuelos')) return;
     if (!r.ok) { error(r.mensaje || 'No pudimos anotarlo.'); pintarAnotar(); return; }
     const i = entradas.findIndex((e) => e.id === r.entrada.id);
     if (i >= 0) entradas[i] = r.entrada; else entradas.push(r.entrada);
     if (r.nueva) porProbar.delete(a.idLugar);
+    muelaVieja();
     guardarDiario();
     guardarLugar(r.lugar);
     cerrarHojas();
@@ -1035,7 +1037,7 @@ async function borrarEntrada() {
     const r = await pedir('/api/entrada/borrar', { id: anotacion.id, idDispositivo });
     if (!r.ok) { avisar(r.mensaje || 'No pudimos borrarla.', 'error'); return; }
     entradas = entradas.filter((e) => e.id !== anotacion.id);
-    guardarDiario(); guardarLugar(r.lugar);
+    guardarDiario(); guardarLugar(r.lugar); muelaVieja();
     cerrarHojas(); avisar('Borramos esa anotación.'); repintar();
   } catch { avisar('No pudimos borrarla. Revisa tu conexión.', 'error'); }
 }
@@ -1088,6 +1090,12 @@ function pintarPerfil() {
     '<div><b>' + racha() + '</b><span>' + (racha() === 1 ? 'semana de racha' : 'semanas de racha') + '</span></div>' +
     '<div><b>' + porProbar.size + '</b><span>por probar</span></div></div>';
   if (p) {
+    const m = muelaDatos.todos;
+    if (!m) cargarMuela('todos');
+    h += '<button type="button" class="tarjeta-muela" data-accion="ir-muela"><img src="/img/oso-celebra.webp" alt="" width="52" height="52">' +
+      '<span><strong>Muela de oro</strong><small>' + (m && m.yo && m.yo.puntos ? 'Vas de ' + m.yo.puesto + '.º entre ' + m.participantes + ' · ' + textoPuntos(m.yo.puntos) : 'Suma puntos con reseñas, calificaciones y votos') + '</small></span><span aria-hidden="true">→</span></button>';
+  }
+  if (p) {
     const amigosP = yoDatos.amigos || [];
     const nSol = yoDatos.solicitudes ? yoDatos.solicitudes.recibidas.length : 0;
     h += '<div class="fila entre" style="margin-top:20px"><h2 class="seccion" style="font-size:1.1rem">Mis amigos' + (amigosP.length ? ' · ' + amigosP.length : '') + '</h2>' +
@@ -1119,9 +1127,9 @@ function pintarPerfil() {
       : oso('senala') + '<p class="vacio" style="text-align:center">Todavía no sigues listas. Encuéntralas en Inicio, en la pestaña Listas. Crear tus propias listas llega en enero.</p>';
   }
   h += '</div>';
-  if (ult.size) h += resumenAbierto()
+  if (ult.size) h += resumenFinal()
     ? '<button type="button" class="boton-resumen" data-accion="resumen">Ver mi resumen buñuelero</button>'
-    : '<button type="button" class="boton-resumen" style="background:var(--tostada);color:var(--chocolate)" data-accion="resumen">Tu resumen buñuelero llega el ' + fechaLarga(CONFIG.resumenDesde) + '</button>';
+    : '<button type="button" class="boton-resumen" data-accion="resumen">Ver mi temporada hasta hoy</button><p class="sub" style="text-align:center;margin-top:6px">El resumen final te llega el ' + fechaLarga(CONFIG.resumenDesde) + '.</p>';
   $('perfil-contenido').innerHTML = h;
 }
 /** Lo que he probado: una cuadrícula por sitio (como "Films" en Letterboxd), con tu última calificación. */
@@ -1182,8 +1190,9 @@ function abrirCuenta() {
   abrirElegir('Tu cuenta', [], null,
     (c ? '<p class="sub" style="margin:-4px 0 14px">Usuario: @' + escapar(c.usuario) + '</p>' : '') +
     '<form id="c-form" novalidate><label class="campo">Cómo te ven tus amigos<input id="c-nombre" type="text" maxlength="30" value="' + escapar(p.nombre) + '"></label>' +
-    (c ? '<label class="campo">Correo <span class="opcional">(opcional)</span><input id="c-correo" type="email" maxlength="254" autocomplete="email" value="' + escapar(c.correo) + '"></label>' +
+    (c ? '<label class="campo">Correo <span class="opcional">(opcional, sirve para recuperar tu contraseña)</span><input id="c-correo" type="email" maxlength="254" autocomplete="email" value="' + escapar(c.correo) + '"></label>' +
          '<label class="casilla"><input id="c-avisar" type="checkbox"' + (c.avisar ? ' checked' : '') + '> Avísame por correo cuando esté listo mi resumen</label>' : '') +
+    '<label class="casilla"><input id="c-ranking" type="checkbox"' + (p.enRanking !== false ? ' checked' : '') + '> Aparecer en la Muela de oro de todo Apetitosos <span class="opcional">(entre tus amigos sales siempre)</span></label>' +
     '<p id="c-error" class="error-campo" hidden></p><button class="principal" type="submit">Guardar</button></form>' +
     '<div style="text-align:center;margin-top:14px"><button type="button" class="enlace peligro" data-accion="salir">Salir de mi cuenta</button></div>');
   $('c-form').addEventListener('submit', async (e) => {
@@ -1192,10 +1201,10 @@ function abrirCuenta() {
     const error = (t) => { $('c-error').textContent = t; $('c-error').hidden = false; };
     if (nombre.length < 2) { error('Escribe al menos 2 letras.'); return; }
     const r = c
-      ? await pedir('/api/cuenta', { nombre, correo: $('c-correo').value.trim(), avisar: $('c-avisar').checked }).catch(() => null)
+      ? await pedir('/api/cuenta', { nombre, correo: $('c-correo').value.trim(), avisar: $('c-avisar').checked, enRanking: $('c-ranking').checked }).catch(() => null)
       : await pedir('/api/perfil', { nombre, idDispositivo }).catch(() => null);
     if (!r || !r.ok) { error((r && r.mensaje) || 'No pudimos guardar.'); return; }
-    cerrarElegir(); avisar('Listo, guardamos los cambios.'); await cargarYo();
+    cerrarElegir(); avisar('Listo, guardamos los cambios.'); muelaDatos.todos = null; await cargarYo();
   });
 }
 
@@ -1218,6 +1227,91 @@ let eventos = null;
   const q = params.toString();
   history.replaceState(null, '', location.pathname + (q ? '?' + q : '') + location.hash);
 })();
+// Afiche del local: ?lugar=ID abre la ficha de ese sitio. El QR impreso agrega &qr=1, y lo que se vote o
+// anote en esa visita queda marcado como llegado por el afiche (sirve para medir si el canal funciona).
+const CLAVE_ORIGEN = 'apetitosos.origenQr';
+let lugarDeLaUrl = '';
+(function leerLugarDeLaUrl() {
+  const params = new URLSearchParams(location.search);
+  const id = (params.get('lugar') || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 40);
+  if (!id) return;
+  lugarDeLaUrl = id;
+  if (params.get('qr') === '1') { try { sessionStorage.setItem(CLAVE_ORIGEN, '1'); } catch {} }
+  params.delete('lugar'); params.delete('qr');
+  const q = params.toString();
+  history.replaceState(null, '', location.pathname + (q ? '?' + q : '') + location.hash);
+})();
+function origenVisita() { try { return sessionStorage.getItem(CLAVE_ORIGEN) === '1' ? 'qr' : undefined; } catch { return undefined; } }
+
+// Recuperar contraseña: el correo trae un enlace con #clave=… (el fragmento nunca viaja al servidor).
+// Se lee y se borra de la barra de direcciones de una vez.
+let codigoClave = '';
+(function leerCodigoClave() {
+  const m = location.hash.match(/^#clave=(rc_[a-f0-9]{64})$/);
+  if (!m) return;
+  codigoClave = m[1];
+  history.replaceState(null, '', location.pathname + location.search);
+})();
+function abrirOlvide() {
+  const contacto = (CONFIG.legal && CONFIG.legal.contacto) || 'https://www.elespectador.com/ayuda-el-espectador/';
+  if (!CONFIG.recuperarClave) {
+    abrirElegir('¿Olvidaste tu contraseña?', [], null, '<p style="line-height:1.45;margin:0">Todavía no podemos mandarte el enlace por correo. <a href="' + escapar(contacto) + '" target="_blank" rel="noopener">Escríbenos</a> con tu @usuario y te ayudamos.</p>');
+    return;
+  }
+  abrirElegir('¿Olvidaste tu contraseña?', [], null,
+    '<p class="sub" style="margin:-4px 0 14px">Escribe tu @usuario o el correo que guardaste en tu cuenta. Te mandamos un enlace para poner una contraseña nueva.</p>' +
+    '<form id="o-form" novalidate><label class="campo">Usuario o correo<input id="o-dato" type="text" maxlength="254" autocomplete="username" autocapitalize="none" spellcheck="false"></label>' +
+    '<p id="o-error" class="error-campo" hidden></p><button class="principal" type="submit">Mandarme el enlace</button></form>' +
+    '<p class="sub" style="margin-top:12px;font-size:.88rem">¿Nunca guardaste un correo? Así no podemos verificar que la cuenta es tuya. <a href="' + escapar(contacto) + '" target="_blank" rel="noopener">Escríbenos</a> y lo revisamos.</p>');
+  const usuarioEscrito = $('f-usuario') ? $('f-usuario').value.trim() : '';
+  if (usuarioEscrito) $('o-dato').value = usuarioEscrito;
+  $('o-dato').focus();
+  $('o-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const dato = $('o-dato').value.trim(), err = $('o-error');
+    err.hidden = true;
+    if (!dato) { err.textContent = 'Escribe tu usuario o tu correo.'; err.hidden = false; return; }
+    const b = $('o-form').querySelector('button[type=submit]'); b.disabled = true; b.textContent = 'Mandando…';
+    const r = await pedir('/api/clave/olvide', { dato, token: await tokenCaptcha().catch(() => '') }).catch(() => null);
+    if (!r || !r.ok) { err.textContent = (r && r.mensaje) || 'No pudimos mandar el enlace. Revisa tu conexión.'; err.hidden = false; b.disabled = false; b.textContent = 'Mandarme el enlace'; return; }
+    $('e-contenido').innerHTML = oso('senala') + '<p style="text-align:center;line-height:1.45">' + escapar(r.mensaje) + '</p>' +
+      '<button type="button" class="principal" data-accion="cerrar-elegir">Entendido</button>';
+  });
+}
+function abrirClaveNueva() {
+  abrirElegir('Tu contraseña nueva', [], null,
+    '<p class="sub" style="margin:-4px 0 14px">Escríbela dos veces. Al guardarla cerramos tu cuenta en los demás teléfonos, por si acaso.</p>' +
+    '<form id="n-clave-form" novalidate><label class="campo">Contraseña nueva <span class="opcional">(mínimo 8 caracteres)</span><input id="n-clave" type="password" maxlength="200" autocomplete="new-password"></label>' +
+    '<label class="campo">Repítela<input id="n-clave2" type="password" maxlength="200" autocomplete="new-password"></label>' +
+    '<p id="n-clave-error" class="error-campo" hidden></p><button class="principal" type="submit">Guardar mi contraseña</button></form>');
+  $('n-clave').focus();
+  $('n-clave-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const clave = $('n-clave').value, err = $('n-clave-error');
+    const error = (t) => { err.textContent = t; err.hidden = false; };
+    err.hidden = true;
+    if (clave.length < 8) { error('La contraseña debe tener al menos 8 caracteres.'); return; }
+    if (clave !== $('n-clave2').value) { error('Las dos contraseñas no coinciden.'); return; }
+    const b = $('n-clave-form').querySelector('button[type=submit]'); b.disabled = true;
+    const r = await pedir('/api/clave/nueva', { codigo: codigoClave, clave }).catch(() => null);
+    if (!r || !r.ok) {
+      b.disabled = false;
+      if (r && r.vencido) {
+        codigoClave = '';
+        $('e-contenido').innerHTML = '<p style="line-height:1.45">' + escapar(r.mensaje) + '</p><button type="button" class="principal" data-accion="olvide">Pedir otro enlace</button>';
+      } else error((r && r.mensaje) || 'No pudimos guardarla. Revisa tu conexión.');
+      return;
+    }
+    codigoClave = '';
+    tokenSesion = r.token;
+    guardarLocal(CLAVE_SESION, r.token);
+    cerrarElegir();
+    avisar('Listo' + (r.usuario ? ', @' + r.usuario : '') + '. Ya tienes contraseña nueva.');
+    await cargarYo();
+    await cargarDiario();
+  });
+}
+
 async function iniciarAmigos() {
   const pendiente = leerLocal(CLAVE_INVITACION, null);
   if (pendiente) pedir('/api/invitacion', { codigo: pendiente }).then((r) => { if (r && r.ok) { nombreInvitador = r.nombre; if (vista === 'actividad') pintarActividad(); } }).catch(() => {});
@@ -1367,13 +1461,14 @@ function pintarActividad() {
       '<label class="campo">Usuario<input id="f-usuario" type="text" maxlength="20" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Ej: camilo.bunuelero"></label>' +
       '<label class="campo">Contraseña' + (crear ? ' <span class="opcional">(mínimo 8 caracteres)</span>' : '') + '<span class="con-ojo"><input id="f-clave" type="password" maxlength="200" autocomplete="' + (crear ? 'new-password' : 'current-password') + '">' +
         '<button type="button" id="f-ver-clave" aria-pressed="false" aria-label="Mostrar u ocultar la contraseña">Mostrar</button></span></label>' +
-      (crear ? '<label class="campo">Correo <span class="opcional">(opcional)</span><input id="f-correo" type="email" maxlength="254" autocomplete="email" placeholder="Ej: tu@correo.com"></label>' +
+      (crear ? '<label class="campo">Correo <span class="opcional">(opcional, sirve para recuperar tu contraseña)</span><input id="f-correo" type="email" maxlength="254" autocomplete="email" placeholder="Ej: tu@correo.com"></label>' +
                '<label class="casilla"><input id="f-avisar" type="checkbox" checked> Avísame por correo cuando esté listo mi resumen</label>' +
                '<label class="casilla"><input id="f-acepta" type="checkbox"> <span>Autorizo a El Espectador a tratar mis datos según su <a href="' + escapar(urlPolitica()) + '" target="_blank" rel="noopener">política de tratamiento de datos</a>.</span></label>' : '') +
       '<p id="f-error" class="error-campo" hidden></p>' +
       '<button class="principal" type="submit">' + (crear ? 'Crear mi cuenta' : 'Entrar') + '</button></form>' +
+      (crear ? '' : '<div style="text-align:center;margin-top:10px"><button type="button" class="enlace" data-accion="olvide">¿Olvidaste tu contraseña?</button></div>') +
       '<p class="sub" style="text-align:center;margin-top:12px">' + (crear
-        ? 'Con tu cuenta votas, anotas y guardas tu diario en todos tus dispositivos. Tus amigos solo ven tu nombre, tu @usuario y lo que anotas. Tu correo no se le muestra a nadie. Guarda bien tu contraseña: por ahora no hay forma de recuperarla.'
+        ? 'Con tu cuenta votas, anotas y guardas tu diario en todos tus dispositivos. Tus amigos solo ven tu nombre, tu @usuario y lo que anotas. Tu correo no se le muestra a nadie. Si lo dejas, te sirve para recuperar la contraseña si la olvidas.'
         : 'Lo que anotaste en este teléfono se suma a tu cuenta.') + '</p>';
     $('cuenta-form').addEventListener('submit', enviarCuenta);
     animarOso($('cuenta-form'));
@@ -1396,14 +1491,83 @@ function pintarActividad() {
   h += '<div class="amigos-fila" aria-label="Tus amigos">' + amigos.map((a) =>
     '<button type="button" data-accion="abrir-amigo" data-id="' + escapar(a.id) + '">' + circulo('inicial', a.avatar, a.nombre) + escapar(a.nombre.split(' ')[0]) + '</button>').join('') +
     '<button type="button" class="invitar" data-accion="invitar"><span class="inicial">+</span>Invitar</button></div>';
-  h += '<div class="pastillas" role="tablist" style="margin-top:16px">' + [['amigos', 'Amigos'], ['tu', 'Tú']].map(([k, t]) =>
+  h += '<div class="pastillas" role="tablist" style="margin-top:16px">' + [['amigos', 'Amigos'], ['tu', 'Tú'], ['muela', 'Muela de oro']].map(([k, t]) =>
     '<button type="button" class="pastilla' + (subActividad === k ? ' on' : '') + '" role="tab" aria-selected="' + (subActividad === k) + '" data-accion="sub-actividad" data-sub="' + k + '">' + t + '</button>').join('') + '</div>';
+  if (subActividad === 'muela') { caja.innerHTML = h + htmlMuela(); return; }
   const lista = (eventos || []).filter((e) => (subActividad === 'tu') === !!e.propio).filter((e) => lugarPorId(e.idLugar));
   if (eventos === null) h += '<p class="vacio" style="margin-top:14px">Cargando…</p>';
   else if (!lista.length) h += '<div style="margin-top:14px">' + oso('duerme') + '</div><p class="vacio" style="text-align:center">' + (subActividad === 'tu' ? 'Todavía no has anotado nada.' : (amigos.length ? 'Tus amigos no han anotado nada en los últimos 60 días.' : 'Busca a tus amigos por su @usuario arriba, o invítalos con el botón +.')) + '</p>';
   else h += '<ul class="filas" style="margin-top:14px">' + lista.map(htmlEvento).join('') + '</ul>';
   caja.innerHTML = h;
 }
+// ---------------- Muela de oro (ranking de participación) ----------------
+let muelaDe = 'todos';
+const muelaDatos = { todos: null, amigos: null };
+const muelaCargando = {};
+async function cargarMuela(de) {
+  if (!tokenSesion || muelaCargando[de]) return muelaDatos[de];
+  muelaCargando[de] = true;
+  try {
+    const r = await pedir('/api/muela?de=' + de);
+    if (r && r.ok) muelaDatos[de] = r;
+  } catch {} finally { muelaCargando[de] = false; }
+  if (vista === 'actividad' && subActividad === 'muela') pintarActividad();
+  if (vista === 'perfil') pintarPerfil();
+  return muelaDatos[de];
+}
+/** Lo que se acaba de votar o anotar cambia los puntos: la próxima vez que se mire, se pide de nuevo. */
+function muelaVieja() { muelaDatos.todos = null; muelaDatos.amigos = null; }
+function textoPuntos(n) { return n + (n === 1 ? ' punto' : ' puntos'); }
+function filaMuela(f) {
+  const amigos = (yoDatos && yoDatos.amigos) || [];
+  const esAmigo = amigos.some((a) => a.id === f.id);
+  const enviada = yoDatos && yoDatos.solicitudes && yoDatos.solicitudes.enviadas.indexOf(f.id) >= 0;
+  const detalle = [f.resenas ? f.resenas + (f.resenas === 1 ? ' reseña' : ' reseñas') : '', f.anotaciones - f.resenas > 0 ? (f.anotaciones - f.resenas) + (f.anotaciones - f.resenas === 1 ? ' calificación' : ' calificaciones') : '', f.votos ? f.votos + (f.votos === 1 ? ' voto' : ' votos') : ''].filter(Boolean).join(' · ');
+  const agregar = f.tu || esAmigo ? '' : (enviada ? '<span class="llegar" style="font-size:.78rem">Enviada</span>' : '<button type="button" class="llegar" style="font-size:.8rem" data-accion="solicitar" data-id="' + escapar(f.id) + '" aria-label="Agregar a ' + escapar(f.nombre) + '">Agregar</button>');
+  return '<li class="fila-muela' + (f.puesto <= 3 ? ' p' + f.puesto : '') + (f.tu ? ' tu' : '') + '">' +
+    '<span class="puesto" aria-label="Puesto ' + f.puesto + '">' + f.puesto + '</span>' +
+    '<button type="button" class="abrir"' + (esAmigo ? ' data-accion="abrir-amigo" data-id="' + escapar(f.id) + '"' : ' tabindex="-1"') + '>' + circulo('inicial', f.avatar, f.nombre) +
+    '<span style="min-width:0"><strong>' + escapar(f.tu ? f.nombre + ' (tú)' : f.nombre) + '</strong><small>' + (f.usuario ? '@' + escapar(f.usuario) + (detalle ? ' · ' : '') : '') + escapar(detalle) + '</small></span></button>' +
+    agregar + '<b class="pts">' + f.puntos + '</b></li>';
+}
+function htmlMuela() {
+  const d = muelaDatos[muelaDe];
+  let h = '<div class="muela-cabeza">' + '<img src="/img/oso-celebra.webp" alt="" width="84" height="84">' +
+    '<div><h2>Muela de oro</h2><p>Quienes más le aportan a la temporada. Cada reseña, calificación y voto suma.</p>' +
+    (CONFIG.aliado ? '<p class="muela-aliado">Con el apoyo de ' + escapar(CONFIG.aliado.nombre) + '</p>' : '') + '</div></div>';
+  h += '<div class="segmento" style="margin-top:12px"><button type="button" data-accion="muela-de" data-de="todos" aria-pressed="' + (muelaDe === 'todos') + '">Todo Apetitosos</button>' +
+    '<button type="button" data-accion="muela-de" data-de="amigos" aria-pressed="' + (muelaDe === 'amigos') + '">Mis amigos</button></div>';
+  if (!d) return h + '<p class="vacio" style="margin-top:14px">Contando puntos…</p>';
+  const yo = d.yo;
+  if (yo && yo.puntos) {
+    const arriba = d.top.filter((f) => f.puntos > yo.puntos).pop();
+    const falta = arriba ? arriba.puntos - yo.puntos : 0;
+    h += '<div class="muela-tu"><p class="mono">TU PUESTO</p><p class="grande">' + yo.puesto + '.º <span>de ' + d.participantes + '</span></p><p>' + textoPuntos(yo.puntos) +
+      (yo.puesto === 1 ? '. Vas de primero: que no te alcancen.' : (arriba ? '. Te faltan ' + textoPuntos(falta) + ' para alcanzar el ' + arriba.puesto + '.º puesto.' : '.')) + '</p></div>';
+  } else {
+    h += '<div class="muela-tu"><p class="mono">TODAVÍA NO SUMAS</p><p>Anota tu primer buñuelo con una reseña y entras con ' + textoPuntos(CONFIG.muela ? CONFIG.muela.resena : 3) + '.</p></div>';
+  }
+  const conPuntos = d.top.filter((f) => f.puntos > 0);
+  if (!conPuntos.length) h += '<p class="vacio" style="margin-top:14px">' + (muelaDe === 'amigos' ? 'Ni tú ni tus amigos han sumado puntos todavía.' : 'Nadie ha sumado puntos todavía. Puedes ser la primera muela de oro.') + '</p>';
+  else {
+    h += '<ol class="muela-lista">' + conPuntos.map(filaMuela).join('');
+    if (yo && yo.puntos && !conPuntos.some((f) => f.tu)) h += '<li class="muela-salto" aria-hidden="true">…</li>' + filaMuela(yo);
+    h += '</ol>';
+  }
+  h += '<div style="text-align:center;margin-top:12px"><button type="button" class="enlace" data-accion="como-muela">¿Cómo se suman los puntos?</button></div>';
+  return h;
+}
+function explicarMuela() {
+  const m = CONFIG.muela || { resena: 3, anotacion: 1, voto: 1, topeDia: 10, resenaMin: 20, desde: '2026-11-01' };
+  abrirElegir('¿Cómo se suman los puntos?', [], null,
+    '<ul class="como-lista">' +
+    '<li><b>' + textoPuntos(m.resena) + '</b> por cada buñuelo que anotas con una reseña de al menos ' + m.resenaMin + ' caracteres.</li>' +
+    '<li><b>' + textoPuntos(m.anotacion) + '</b> por cada buñuelo que anotas sin reseña.</li>' +
+    '<li><b>' + textoPuntos(m.voto) + '</b> por cada sitio por el que votas como el mejor.</li>' +
+    '<li>Máximo <b>' + textoPuntos(m.topeDia) + '</b> por día. Gana la constancia, no quien anote cien buñuelos en una tarde.</li></ul>' +
+    '<p class="sub">Cuentan desde el ' + fechaLarga(m.desde) + '. Si borras una anotación, se van sus puntos. Si no quieres salir en la lista de todo Apetitosos, apágalo en Perfil → Cuenta. Entre tus amigos sales siempre.</p>');
+}
+
 /** Fila de una persona: su círculo, nombre, @usuario y botones a la derecha. */
 function filaPersona(x, botones) {
   return '<li class="fila-sitio"><button type="button" class="abrir"' + (x.estado === 'amigo' || x.amigo ? ' data-accion="abrir-amigo" data-id="' + escapar(x.id) + '"' : ' tabindex="-1"') + '>' + circulo('inicial', x.avatar, x.nombre) +
@@ -1600,7 +1764,7 @@ async function salir() {
 const DURACION_ESCENA = 6500;
 const SIN_MOVIMIENTO = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
 const COLORES = { rojo: ['#C8322B', '#FFFDF8'], dorado: ['#F2C230', '#3B2A1E'], musgo: ['#5E7A4A', '#FFFDF8'], chocolate: ['#3B2A1E', '#FFFDF8'], masa: ['#F1E2C8', '#312A20'] };
-let escenas = [], escenaActual = 0;
+let escenas = [], escenaActual = 0, datosWrapped = null;
 function fmtKm(km) { return km.toLocaleString('es-CO', { maximumFractionDigits: 1 }); }
 function fmtPesos(n) { return '$' + Math.round(n).toLocaleString('es-CO'); }
 function datosResumen() {
@@ -1646,7 +1810,8 @@ function construirEscenas(d) {
   const sitios = d.n === 1 ? 'sitio probado' : 'sitios probados';
   let pila = '';
   for (let i = 0; i < Math.min(d.visitas, 24); i++) pila += '<svg viewBox="0 0 100 100" style="animation-delay:' + (0.6 + i * 0.09).toFixed(2) + 's" aria-hidden="true"><use href="#bunuelo"/></svg>';
-  e.push({ color: 'rojo', html: '<p class="w-pre">Tu temporada en buñuelos</p><p class="w-grande">' + d.n + '</p><p class="w-medio">' + sitios + ' en Bogotá.</p>' +
+  const final = resumenFinal();
+  e.push({ color: 'rojo', html: '<p class="w-pre">' + (final ? 'Tu temporada en buñuelos' : 'Tu temporada, hasta hoy') + '</p><p class="w-grande">' + d.n + '</p><p class="w-medio">' + sitios + ' en Bogotá.</p>' +
     (d.visitas > d.n ? '<p class="w-texto">Y ' + d.visitas + ' anotaciones en total. Hubo repetición.</p>' : '') + '<div class="w-pila">' + pila + '</div>' });
   if (d.barrios.length === 1) e.push({ color: 'dorado', html: '<p class="w-pre">Tu zona</p><p class="w-medio">' + escapar(d.barrios[0]) + '</p><p class="w-texto">Todos tus buñuelos fueron por el mismo lado. Fidelidad absoluta al barrio.</p>' });
   else if (d.barrios.length > 1) e.push({ color: 'dorado', html: '<p class="w-pre">Recorriste</p><p class="w-grande">' + d.barrios.length + '</p><p class="w-medio">barrios buscando el mejor.</p><div class="w-chips">' + d.barrios.slice(0, 10).map((b) => '<span>' + escapar(b) + '</span>').join('') + '</div>' });
@@ -1660,23 +1825,30 @@ function construirEscenas(d) {
   e.push({ color: 'rojo', html: d.enTop > 0
     ? '<p class="w-pre">De lo que probaste</p><p class="w-grande">' + d.enTop + '</p><p class="w-medio">' + (d.enTop === 1 ? 'está' : 'están') + ' en el Top 10 de Bogotá.</p><p class="w-texto">Tienes buen ojo. O buena muela.</p>'
     : '<p class="w-pre">De lo que probaste</p><p class="w-medio">Nada está en el Top 10.</p><p class="w-texto">Lo tuyo es descubrir. Vota por tus favoritos para que suban.</p>' });
+  if (d.muela) e.push({ color: 'musgo', html: '<p class="w-pre">En la Muela de oro vas de</p><p class="w-grande">' + d.muela.puesto + '.º</p><p class="w-medio">entre ' + d.muela.de + ' buñueleros.</p>' +
+    '<p class="w-texto">' + textoPuntos(d.muela.puntos) + '. ' + (d.muela.puesto <= 3 ? 'Estás en el podio. Que no te lo quiten.' : 'Cada reseña suma 3. Todavía queda temporada.') + '</p>' });
   e.push({ color: 'dorado', html: '<img src="/img/oso-celebra.webp" alt="" style="width:150px;height:auto;margin-bottom:12px">' + '<p class="w-pre">Tu personalidad buñuelera</p><p class="w-medio">' + d.perso.titulo + '</p><p class="w-texto">' + d.perso.texto + '</p>' });
-  e.push({ color: 'chocolate', final: true, html: '<div class="w-tarjeta"><h2>Mi temporada en buñuelos</h2><div class="w-stats">' +
+  e.push({ color: 'chocolate', final: true, html: '<div class="w-tarjeta"><h2>' + (final ? 'Mi temporada en buñuelos' : 'Mi temporada hasta hoy') + '</h2><div class="w-stats">' +
     '<div><b>' + d.n + '</b><span>' + sitios + '</span></div><div><b>' + d.barrios.length + '</b><span>' + (d.barrios.length === 1 ? 'barrio' : 'barrios') + '</span></div>' +
     (d.n >= 2 ? '<div><b>' + fmtKm(d.km) + ' km</b><span>recorridos</span></div>' : '') +
     (d.conPrecio.length ? '<div><b>' + fmtPesos(d.gasto) + '</b><span>en buñuelos</span></div>' : '') +
+    (d.muela ? '<div><b>' + d.muela.puesto + '.º</b><span>en la Muela de oro</span></div>' : '') +
     (d.favorito ? '<div class="ancho"><b>' + escapar(d.favorito.nombre) + '</b><span>mi favorito</span></div>' : '') +
     '</div><p class="w-perso">' + d.perso.titulo + '</p><p class="w-pie">Apetitosos · ¿Dónde está el mejor buñuelo de Bogotá?</p></div>' +
     '<div class="w-acciones"><button type="button" class="w-compartir" id="w-compartir">Compartir</button><button type="button" class="w-repetir" id="w-repetir">Ver otra vez</button></div>' +
-    '<p class="w-ayuda">También puedes tomar un pantallazo.</p><textarea id="w-texto-copiar" class="w-copiar" readonly hidden></textarea>' });
+    '<p class="w-ayuda">' + (final ? 'Se comparte como imagen, lista para tus historias.' : 'Se comparte como imagen, lista para tus historias. El resumen final te llega el ' + fechaLarga(CONFIG.resumenDesde) + '.') + '</p><textarea id="w-texto-copiar" class="w-copiar" readonly hidden></textarea>' });
   return e;
 }
-function resumenAbierto() { return modoDemo || hoyBogota() >= CONFIG.resumenDesde; }
+/** Desde el 31 de diciembre es el resumen final. Antes, "tu temporada hasta hoy", que también se puede compartir. */
+function resumenFinal() { return modoDemo || hoyBogota() >= CONFIG.resumenDesde; }
 function fechaLarga(f) { const [, m, d] = f.split('-').map(Number); return d + ' de ' + MESES_LARGOS[m - 1]; }
-function abrirWrapped() {
-  if (!resumenAbierto()) { avisar('Paciencia, chef. Tu resumen se sirve el ' + fechaLarga(CONFIG.resumenDesde) + '.'); return; }
+async function abrirWrapped() {
   const d = datosResumen();
   if (!d.n) { avisar('Todavía no has anotado buñuelos.'); return; }
+  // El puesto en la Muela de oro entra si llega rápido. Si no, el resumen sale sin esa escena.
+  if (tokenSesion && !modoDemo && !muelaDatos.todos) await Promise.race([cargarMuela('todos'), new Promise((ok) => setTimeout(ok, 1500))]);
+  d.muela = !modoDemo && muelaDatos.todos && muelaDatos.todos.yo && muelaDatos.todos.yo.puntos ? Object.assign({ de: muelaDatos.todos.participantes }, muelaDatos.todos.yo) : null;
+  datosWrapped = d;
   escenas = construirEscenas(d);
   cerrarHojas();
   $('wrapped').hidden = false;
@@ -1695,16 +1867,125 @@ function irAEscena(i) {
 }
 function siguienteEscena() { if (escenaActual < escenas.length - 1) irAEscena(escenaActual + 1); }
 function anteriorEscena() { irAEscena(escenaActual - 1); }
-async function compartirResumen() {
-  const d = datosResumen();
-  const texto = 'Mi temporada en buñuelos: probé en ' + d.n + (d.n === 1 ? ' sitio' : ' sitios') + ' de Bogotá' + (d.n >= 2 && d.km >= 0.2 ? ', recorrí ' + fmtKm(d.km) + ' km' : '') +
+function textoResumen(d) {
+  return (resumenFinal() ? 'Mi temporada en buñuelos: ' : 'Mi temporada de buñuelos hasta hoy: ') + 'probé en ' + d.n + (d.n === 1 ? ' sitio' : ' sitios') + ' de Bogotá' + (d.n >= 2 && d.km >= 0.2 ? ', recorrí ' + fmtKm(d.km) + ' km' : '') +
     (d.favorito ? ' y mi favorito es ' + d.favorito.nombre : '') + '. Mi personalidad buñuelera: ' + d.perso.titulo + '. ¿Dónde está el mejor buñuelo de Bogotá?';
-  const url = CONFIG.urlApp || '';
-  try { if (navigator.share) { await navigator.share({ title: 'Mi temporada en buñuelos', text: texto, url }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
-  const completo = texto + (url ? ' ' + url : '');
+}
+/** Comparte la tarjeta como imagen vertical (1080 × 1920, para historias). Si el teléfono no deja, la descarga. */
+async function compartirResumen() {
+  const d = datosWrapped || datosResumen();
+  const url = CONFIG.urlApp || (location.origin + '/');
+  const b = $('w-compartir'); if (b) { b.disabled = true; b.textContent = 'Preparando la imagen…'; }
+  let archivo = null;
+  try { archivo = await imagenResumen(d); } catch (e) { console.warn('imagen del resumen', e); }
+  if (b) { b.disabled = false; b.textContent = 'Compartir'; }
+  if (archivo && navigator.canShare && navigator.canShare({ files: [archivo] })) {
+    try { await navigator.share({ files: [archivo], title: 'Mi temporada en buñuelos', text: textoResumen(d) + ' ' + url }); return; }
+    catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  if (archivo) { bajarArchivo(archivo); avisar('Guardamos la imagen. Súbela a tus historias o mándala por WhatsApp.'); return; }
+  const completo = textoResumen(d) + ' ' + url;
   try { await navigator.clipboard.writeText(completo); avisar('Copiamos tu resumen. Pégalo donde quieras.'); return; } catch {}
   const area = $('w-texto-copiar'); if (area) { area.hidden = false; area.value = completo; area.focus(); area.select(); }
   avisar('Copia el texto o toma un pantallazo para compartir.');
+}
+function bajarArchivo(archivo) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(archivo); a.download = archivo.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+function cargarImagen(src) {
+  return new Promise((ok) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => ok(null); im.src = src; });
+}
+/** Parte un texto en renglones que quepan en "ancho". Si sobran renglones, el último termina en "…". */
+function renglones(ctx, texto, ancho, max) {
+  const palabras = String(texto).split(' '), out = [];
+  let linea = '';
+  palabras.forEach((w) => {
+    const prueba = linea ? linea + ' ' + w : w;
+    if (ctx.measureText(prueba).width > ancho && linea) { out.push(linea); linea = w; } else linea = prueba;
+  });
+  if (linea) out.push(linea);
+  if (out.length > max) { out.length = max; out[max - 1] = out[max - 1].replace(/\s+\S*$/, '') + '…'; }
+  return out;
+}
+function rectRedondo(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+async function imagenResumen(d) {
+  const W = 1080, H = 1920, M = 80;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const choc = '#3B2A1E', crema = '#FFFDF8', mostaza = '#F2C230', rojo = '#C8322B', gris = '#6B5A48';
+  const f = (peso, tam) => peso + ' ' + tam + 'px Outfit, system-ui, sans-serif';
+  if (document.fonts && document.fonts.load) await Promise.all([document.fonts.load(f(800, 80)), document.fonts.load(f(600, 40)), document.fonts.load(f(500, 30))]).catch(() => {});
+  const p = yoDatos && yoDatos.perfil;
+  const usuario = yoDatos && yoDatos.cuenta ? yoDatos.cuenta.usuario : '';
+  const [oso, logo, cara, aliado] = await Promise.all([
+    cargarImagen('/img/oso-celebra.webp'), cargarImagen('/img/el-espectador.webp'),
+    p && p.avatar ? cargarImagen(imgCara(p.avatar)) : Promise.resolve(null),
+    CONFIG.aliado && CONFIG.aliado.logo ? cargarImagen(CONFIG.aliado.logo) : Promise.resolve(null)
+  ]);
+  // Fondo mostaza con la tarjeta crema encima
+  ctx.fillStyle = mostaza; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = choc; ctx.font = '600 30px "IBM Plex Mono", monospace'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText('APETITOSOS · BUÑUELOS DE BOGOTÁ', M, 130);
+  ctx.font = f(800, 96);
+  const titulo = resumenFinal() ? ['Mi temporada', 'en buñuelos'] : ['Mi temporada', 'hasta hoy'];
+  ctx.fillText(titulo[0], M, 250); ctx.fillText(titulo[1], M, 350);
+  if (oso) ctx.drawImage(oso, W - M - 250, 120, 250, 250 * oso.height / oso.width);
+  const tx = M, ty = 430, tw = W - 2 * M, th = 1180;
+  ctx.fillStyle = crema; rectRedondo(ctx, tx, ty, tw, th, 56); ctx.fill();
+  // Quién
+  let y = ty + 80;
+  if (cara && p.avatar) {
+    ctx.save(); ctx.beginPath(); ctx.arc(tx + 110, y + 40, 70, 0, Math.PI * 2); ctx.closePath();
+    ctx.fillStyle = FONDOS[p.avatar.f] || mostaza; ctx.fill(); ctx.clip();
+    ctx.drawImage(cara, tx + 40, y - 30, 140, 140); ctx.restore();
+  }
+  const nx = cara ? tx + 210 : tx + 60;
+  ctx.fillStyle = choc; ctx.font = f(700, 54); ctx.fillText(p ? p.nombre : 'Buena muela', nx, y + 30);
+  if (usuario) { ctx.fillStyle = gris; ctx.font = f(500, 36); ctx.fillText('@' + usuario, nx, y + 82); }
+  // Cifras en cuadrícula de 2 × 2
+  const cifras = [[String(d.n), d.n === 1 ? 'sitio probado' : 'sitios probados'], [String(d.visitas), d.visitas === 1 ? 'anotación' : 'anotaciones']];
+  if (d.muela) cifras.push([d.muela.puesto + '.º', 'en la Muela de oro']);
+  if (d.barrios.length) cifras.push([String(d.barrios.length), d.barrios.length === 1 ? 'barrio' : 'barrios']);
+  if (cifras.length < 4 && d.promCal !== null) cifras.push([formatoCal(Math.round(d.promCal * 2) / 2), 'nota promedio']);
+  if (cifras.length < 4 && d.n >= 2) cifras.push([fmtKm(d.km) + ' km', 'recorridos']);
+  y += 190;
+  const cw = (tw - 120 - 30) / 2, ch = 200;
+  cifras.slice(0, 4).forEach(([n, t], i) => {
+    const cx = tx + 60 + (i % 2) * (cw + 30), cy = y + Math.floor(i / 2) * (ch + 30);
+    ctx.fillStyle = '#F1E2C8'; rectRedondo(ctx, cx, cy, cw, ch, 36); ctx.fill();
+    ctx.fillStyle = choc; ctx.font = f(800, 88); ctx.fillText(n, cx + 36, cy + 110);
+    ctx.fillStyle = gris; ctx.font = f(600, 32); ctx.fillText(t, cx + 36, cy + 160);
+  });
+  y += (cifras.length > 2 ? 2 : 1) * (ch + 30) + 40;
+  // Favorito
+  if (d.favorito) {
+    ctx.fillStyle = gris; ctx.font = '600 28px "IBM Plex Mono", monospace'; ctx.fillText('MI FAVORITO', tx + 60, y);
+    ctx.fillStyle = choc; ctx.font = f(800, 64);
+    renglones(ctx, d.favorito.nombre, tw - 120, 2).forEach((l, i) => ctx.fillText(l, tx + 60, y + 78 + i * 72));
+    y += 78 + Math.min(2, renglones(ctx, d.favorito.nombre, tw - 120, 2).length) * 72 + 20;
+  }
+  // Personalidad en una píldora roja
+  ctx.font = f(700, 46);
+  const pw = Math.min(tw - 120, ctx.measureText(d.perso.titulo).width + 80);
+  ctx.fillStyle = rojo; rectRedondo(ctx, tx + 60, y, pw, 96, 48); ctx.fill();
+  ctx.fillStyle = crema; ctx.fillText(d.perso.titulo, tx + 100, y + 64);
+  ctx.fillStyle = gris; ctx.font = f(500, 34);
+  renglones(ctx, d.perso.texto, tw - 120, 2).forEach((l, i) => ctx.fillText(l, tx + 60, y + 160 + i * 46));
+  // Pie: pregunta, dirección y marcas
+  ctx.fillStyle = choc; ctx.font = f(800, 52);
+  ctx.fillText('¿Dónde está el mejor', M, 1720); ctx.fillText('buñuelo de Bogotá?', M, 1782);
+  ctx.font = f(600, 34); ctx.fillText((CONFIG.urlApp || location.origin).replace(/^https?:\/\//, '').replace(/\/$/, ''), M, 1846);
+  if (logo) { const lw = 300; ctx.drawImage(logo, W - M - lw, 1700, lw, lw * logo.height / logo.width); }
+  if (aliado) { const ah = 70, aw = ah * aliado.width / aliado.height; ctx.fillStyle = choc; ctx.font = f(500, 24); ctx.fillText('Con el apoyo de', W - M - 300, 1800); ctx.drawImage(aliado, W - M - aw, 1812, aw, ah); }
+  const blob = await new Promise((ok) => c.toBlob(ok, 'image/png'));
+  if (!blob) throw new Error('sin imagen');
+  return new File([blob], 'mi-temporada-apetitosos.png', { type: 'image/png' });
 }
 // Para el pitch: con ?demo=wrapped se inventan anotaciones de ejemplo (no se guardan).
 function activarDemoWrapped() {
@@ -1738,7 +2019,7 @@ document.addEventListener('click', (ev) => {
     case 'quitar-chip': quitarChip(); break;
     case 'sub-inicio': subInicio = b.dataset.sub; listaAbierta = null; resaltado = null; pintarInicio(); break;
     case 'sub-perfil': subPerfil = b.dataset.sub; pintarPerfil(); break;
-    case 'sub-actividad': subActividad = b.dataset.sub; pintarActividad(); break;
+    case 'sub-actividad': subActividad = b.dataset.sub; pintarActividad(); if (subActividad === 'muela' && !muelaDatos[muelaDe]) cargarMuela(muelaDe); break;
     case 'rango': filtroPrecio = b.dataset.rango; guardarLocal(CLAVE_FILTRO, filtroPrecio); pintarInicio(); break;
     case 'ubicar-cerca': pedirUbicacion().then(pintarInicio).catch((err) => avisar(errorUbicacion(err), 'error')); break;
     case 'abrir-lista': listaAbierta = id; pintarInicio(); break;
@@ -1770,6 +2051,10 @@ document.addEventListener('click', (ev) => {
     case 'responder-solicitud': responderSolicitud(id, b.dataset.si === '1'); break;
     case 'agregar-amigo': irA('actividad'); setTimeout(() => $('ba-texto').focus(), 150); break;
     case 'resumen': abrirWrapped(); break;
+    case 'olvide': abrirOlvide(); break;
+    case 'muela-de': muelaDe = b.dataset.de; pintarActividad(); if (!muelaDatos[muelaDe]) cargarMuela(muelaDe); break;
+    case 'ir-muela': subActividad = 'muela'; irA('actividad'); break;
+    case 'como-muela': explicarMuela(); break;
     case 'modo-cuenta': modoCuenta = b.dataset.modo; pintarActividad(); break;
     case 'salir': salir(); break;
     case 'invitar': invitar(); break;
@@ -1814,6 +2099,7 @@ async function iniciar() {
   try { Object.assign(CONFIG, await pedir('/api/config')); }
   catch { mostrarError('No pudimos conectarnos con el servidor.', 'Revisa tu conexión a internet y recarga la página.'); return; }
   // ?aliado=alpina muestra cómo se vería el espacio del aliado, solo en ese navegador y sin activarlo para nadie
+  CONFIG.aliadoReal = !!CONFIG.aliado;
   if (!CONFIG.aliado && new URLSearchParams(location.search).get('aliado') === 'alpina') CONFIG.aliado = { nombre: 'Alpina', logo: '/img/aliados/alpina.webp', url: '' };
   pintarMarca();
   const pLugares = pedir('/api/lugares?plato=' + encodeURIComponent(CONFIG.plato));
@@ -1824,6 +2110,8 @@ async function iniciar() {
   repintar();
   cargarDiario();
   iniciarAmigos();
+  if (codigoClave) { $('bienvenida').hidden = true; abrirClaveNueva(); }
+  else if (lugarDeLaUrl && lugarPorId(lugarDeLaUrl)) { $('bienvenida').hidden = true; abrirLugar(lugarDeLaUrl); }
   if (CONFIG.demoWrapped) activarDemoWrapped();
   else if (CONFIG.abrirResumen) {
     history.replaceState(null, '', location.pathname);

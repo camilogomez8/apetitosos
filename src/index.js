@@ -4,7 +4,8 @@
  * La página (public/index.html) la sirve Cloudflare como archivo estático.
  * Este Worker solo atiende /api/* y guarda todo en D1 (binding DB). Ver README.md.
  *
- * Variables (wrangler.jsonc → vars): MAPTILER_KEY, TURNSTILE_SITE_KEY, URL_APP, CORREO_DESDE, RESUMEN_DESDE
+ * Variables (wrangler.jsonc → vars): MAPTILER_KEY, TURNSTILE_SITE_KEY, URL_APP, CORREO_DESDE, RESUMEN_DESDE, MUELA_DESDE,
+ *   ALIADO_*, URL_POLITICA_DATOS, URL_TERMINOS, URL_CONTACTO
  * Secretos (wrangler secret put …):   IP_SALT, TURNSTILE_SECRET, RESEND_API_KEY
  * Sin TURNSTILE_SECRET no se pide captcha. Sin RESEND_API_KEY no se mandan correos.
  */
@@ -16,14 +17,27 @@ const LIMITES_BOGOTA = { latMin: 4.44, latMax: 4.84, lngMin: -74.23, lngMax: -73
 const PRECIO_MIN = 100;
 const PRECIO_MAX = 50000;
 const CAL_MAX = 5;
-const ACCIONES_POR_DIA = 80;      // votos + sitios + calificaciones por conexión (IP) al día
-const SITIOS_POR_DIA = 10;        // sitios nuevos por conexión al día
+// Topes diarios. Con sesión, el tope que importa es el de la cuenta: en una oficina (la redacción, por ejemplo)
+// cientos de personas salen a internet por la misma IP, y un tope por IP las bloquearía a todas a media mañana.
+const ACCIONES_POR_CUENTA = 80;          // votos, sitios, calificaciones y amigos por cuenta al día
+const ACCIONES_POR_IP_CON_CUENTA = 3000; // freno de red para lo anterior (una oficina entera cabe de sobra)
+const ACCIONES_POR_IP_SIN_CUENTA = 400;  // crear cuenta, entrar, recuperar clave y ver invitaciones, por IP al día
+const SITIOS_POR_DIA = 10;               // sitios nuevos por cuenta al día
 const MAX_AMIGOS = 200;
 const MAX_SOLICITUDES_RECIBIDAS = 50;
 const BUSQUEDAS_POR_DIA = 200;    // búsquedas de @usuario por cuenta al día
 const CANJES_POR_DIA = 20;        // invitaciones aceptadas por cuenta al día
 const INTENTOS_CLAVE = 5;         // intentos fallidos antes de bloquear la cuenta un rato
 const MINUTOS_BLOQUEO = 15;
+const MINUTOS_RECUPERAR = 30;     // vida del enlace para cambiar la contraseña
+const RECUPERAR_POR_DIA = 3;      // correos de recuperación por cuenta al día
+// Muela de oro: puntos por participar desde MUELA_DESDE (se puede cambiar con la variable del mismo nombre)
+const MUELA_DESDE = '2026-11-01';
+const PUNTOS_RESENA = 3;          // anotación con reseña de al menos RESENA_CON_PUNTOS caracteres
+const PUNTOS_ANOTACION = 1;       // anotación sin reseña (o con una muy corta)
+const PUNTOS_VOTO = 1;
+const PUNTOS_TOPE_DIA = 10;       // nadie suma más de esto en un día: gana la constancia, no el spam
+const RESENA_CON_PUNTOS = 20;
 const ALFABETO_CODIGO = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // sin 0/O ni 1/I para no confundir
 
 export default {
@@ -55,6 +69,9 @@ export default {
         case 'POST /api/registro': return json(await registrar(request, env));
         case 'POST /api/entrar': return json(await entrar(request, env));
         case 'POST /api/salir': return json(await salirCuenta(request, env));
+        case 'POST /api/clave/olvide': return json(await olvideClave(request, env));
+        case 'POST /api/clave/nueva': return json(await claveNueva(request, env));
+        case 'GET /api/muela': return json(await muelaDeOro(request, env, url));
         case 'POST /api/cuenta': return json(await actualizarCuenta(request, env));
         case 'POST /api/cuatro': return json(await guardarCuatro(request, env));
         case 'POST /api/aceptar-datos': return json(await aceptarDatos(request, env));
@@ -87,6 +104,9 @@ function config(env) {
     limites: LIMITES_BOGOTA,
     distanciaDuplicado: DISTANCIA_DUPLICADO_M,
     resumenDesde: /^\d{4}-\d{2}-\d{2}$/.test(env.RESUMEN_DESDE || '') ? env.RESUMEN_DESDE : '2026-12-31',
+    urlApp: urlSegura(env.URL_APP),
+    recuperarClave: correoActivo(env),
+    muela: { desde: muelaDesde(env), resena: PUNTOS_RESENA, anotacion: PUNTOS_ANOTACION, voto: PUNTOS_VOTO, topeDia: PUNTOS_TOPE_DIA, resenaMin: RESENA_CON_PUNTOS },
     // Aliado comercial ("Con el apoyo de"). Sin ALIADO_NOMBRE no se muestra nada.
     aliado: env.ALIADO_NOMBRE ? { nombre: env.ALIADO_NOMBRE, logo: env.ALIADO_LOGO || '', url: urlSegura(env.ALIADO_URL) } : null,
     // Enlaces legales del pie de página y del registro
@@ -169,7 +189,7 @@ async function votar(request, env) {
   const perfil = await perfilDeSolicitud(request, env);
   if (!perfil) return SIN_SESION('votar');
 
-  const control = await controlar(request, env, cuerpo.token, false);
+  const control = await controlar(request, env, { token: cuerpo.token, captcha: true, perfil: perfil.id });
   if (!control.ok) return control;
 
   const lugar = await lugarPorId(env, idLugar);
@@ -180,8 +200,8 @@ async function votar(request, env) {
     return { ok: false, yaVoto: true, lugar, mensaje: 'Ya votaste por este sitio.' };
   }
   const r = await env.DB.prepare(
-    'INSERT OR IGNORE INTO votos (id_lugar, plato, fecha, id_dispositivo, ip_hash, id_perfil) VALUES (?, ?, ?, ?, ?, ?)'
-  ).bind(idLugar, PLATO, ahora(), idDispositivo, control.ipHash, perfil.id).run();
+    'INSERT OR IGNORE INTO votos (id_lugar, plato, fecha, id_dispositivo, ip_hash, id_perfil, origen) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).bind(idLugar, PLATO, ahora(), idDispositivo, control.ipHash, perfil.id, origenDe(cuerpo)).run();
 
   if (!r.meta.changes) return { ok: false, yaVoto: true, lugar, mensaje: 'Ya votaste por este sitio desde este teléfono.' };
 
@@ -209,7 +229,7 @@ async function crearLugar(request, env) {
   const perfil = await perfilDeSolicitud(request, env);
   if (!perfil) return SIN_SESION('agregar sitios');
 
-  const control = await controlar(request, env, cuerpo.token, true);
+  const control = await controlar(request, env, { token: cuerpo.token, captcha: true, perfil: perfil.id });
   if (!control.ok) return control;
   const hoy = await env.DB.prepare("SELECT COUNT(*) AS n FROM votos v JOIN lugares l ON l.id = v.id_lugar AND l.creador = v.id_dispositivo WHERE v.id_perfil = ? AND substr(v.fecha, 1, 10) = ?")
     .bind(perfil.id, ahora().slice(0, 10)).first();
@@ -308,7 +328,7 @@ async function anotar(request, env) {
   const perfil = await perfilDeSolicitud(request, env);
   if (!perfil) return SIN_SESION('anotar tus buñuelos');
 
-  const control = await controlar(request, env, null, false, true);
+  const control = await controlar(request, env, { perfil: perfil.id });
   if (!control.ok) return control;
   const lugar = await lugarPorId(env, idLugar);
   if (!lugar) return { ok: false, mensaje: 'Ese sitio ya no está en el mapa.' };
@@ -327,8 +347,8 @@ async function anotar(request, env) {
   const id = 'E-' + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
   const creado = ahora();
   const ops = [
-    env.DB.prepare('INSERT INTO entradas (id, id_lugar, plato, id_dispositivo, fecha, cal, volveria, resena, creado, ip_hash, id_perfil) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(id, idLugar, PLATO, idDispositivo, fecha, cal, volveria, resena || null, creado, control.ipHash, perfil.id),
+    env.DB.prepare('INSERT INTO entradas (id, id_lugar, plato, id_dispositivo, fecha, cal, volveria, resena, creado, ip_hash, id_perfil, origen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, idLugar, PLATO, idDispositivo, fecha, cal, volveria, resena || null, creado, control.ipHash, perfil.id, origenDe(cuerpo)),
     // Si estaba en "Por probar", ya no
     env.DB.prepare('DELETE FROM por_probar WHERE id_perfil = ? AND id_lugar = ?').bind(perfil.id, idLugar)
   ];
@@ -368,7 +388,7 @@ async function porProbar(request, env) {
     await env.DB.prepare('DELETE FROM por_probar WHERE id_lugar = ? AND id_perfil = ?').bind(idLugar, perfil.id).run();
     return { ok: true };
   }
-  const control = await controlar(request, env, null, false, true);
+  const control = await controlar(request, env, { perfil: perfil.id });
   if (!control.ok) return control;
   if (!(await lugarPorId(env, idLugar))) return { ok: false, mensaje: 'Ese sitio ya no está en el mapa.' };
   if (!(await env.DB.prepare('SELECT 1 FROM por_probar WHERE id_lugar = ? AND id_perfil = ?').bind(idLugar, perfil.id).first())) {
@@ -389,7 +409,7 @@ async function seguirLista(request, env) {
     await env.DB.prepare('DELETE FROM seguimientos WHERE id_lista = ? AND id_perfil = ?').bind(idLista, perfil.id).run();
     return { ok: true };
   }
-  const control = await controlar(request, env, null, false, true);
+  const control = await controlar(request, env, { perfil: perfil.id });
   if (!control.ok) return control;
   if (!(await env.DB.prepare('SELECT 1 FROM seguimientos WHERE id_lista = ? AND id_perfil = ?').bind(idLista, perfil.id).first())) {
     await env.DB.prepare('INSERT OR IGNORE INTO seguimientos (id_dispositivo, id_lista, fecha, id_perfil) VALUES (?, ?, ?, ?)').bind(idDispositivo, idLista, ahora(), perfil.id).run();
@@ -497,7 +517,7 @@ async function registrar(request, env) {
   if (cuerpo.acepta !== true) return { ok: false, campo: 'acepta', mensaje: 'Para crear tu cuenta tienes que aceptar la política de tratamiento de datos.' };
 
   // Con TURNSTILE_SECRET puesto, crear cuenta pide captcha. Siempre cuenta para el tope diario por conexión.
-  const control = await controlar(request, env, cuerpo.token, false, false);
+  const control = await controlar(request, env, { token: cuerpo.token, captcha: true });
   if (!control.ok) return control;
   if (await env.DB.prepare('SELECT 1 FROM cuentas WHERE usuario = ?').bind(usuario).first()) {
     return { ok: false, campo: 'usuario', mensaje: 'Ese usuario ya existe. Prueba con otro.' };
@@ -526,7 +546,7 @@ async function entrar(request, env) {
   const clave = String(cuerpo.clave || '').slice(0, 200);
   if (!usuario || !clave) return { ok: false, mensaje: 'Escribe tu usuario y tu contraseña.' };
   // Cada intento cuenta para el tope diario por conexión y, con TURNSTILE_SECRET, pide captcha.
-  const control = await controlar(request, env, cuerpo.token, false, false);
+  const control = await controlar(request, env, { token: cuerpo.token, captcha: true });
   if (!control.ok) return control;
   const c = await env.DB.prepare('SELECT id_perfil, clave_hash, sal, intentos, bloqueo_hasta FROM cuentas WHERE usuario = ?').bind(usuario).first();
   // Bloqueo por cuenta: tras INTENTOS_CLAVE fallos seguidos, la cuenta no acepta contraseñas por MINUTOS_BLOQUEO.
@@ -563,7 +583,7 @@ async function actualizarCuenta(request, env) {
   const correo = String(cuerpo.correo || '').trim().toLowerCase().slice(0, 254);
   if (nombre.length < 2) return { ok: false, campo: 'nombre', mensaje: 'Escribe al menos 2 letras.' };
   if (correo && !correoValido(correo)) return { ok: false, campo: 'correo', mensaje: 'Revisa el correo: parece que le falta algo.' };
-  const ops = [env.DB.prepare('UPDATE perfiles SET nombre = ? WHERE id = ?').bind(nombre, usuario.id)];
+  const ops = [env.DB.prepare('UPDATE perfiles SET nombre = ?, en_ranking = ? WHERE id = ?').bind(nombre, cuerpo.enRanking === false ? 0 : 1, usuario.id)];
   ops.push(env.DB.prepare('UPDATE cuentas SET correo = ?, avisar = ? WHERE id_perfil = ?').bind(correo || null, correo && cuerpo.avisar ? 1 : 0, usuario.id));
   await env.DB.batch(ops);
   return { ok: true, perfil: await perfilDe(env, usuario.id) };
@@ -625,13 +645,142 @@ async function perfilAmigo(request, env, url) {
   };
 }
 
+// ====================== RECUPERAR LA CONTRASEÑA ======================
+// 1) /api/clave/olvide recibe el @usuario o el correo y, si la cuenta tiene correo, manda un enlace.
+//    Siempre responde lo mismo, exista o no la cuenta: así no sirve para averiguar quién está registrado.
+// 2) El enlace lleva el código en el fragmento (#clave=…), que el navegador nunca le manda al servidor
+//    ni deja en registros. /api/clave/nueva lo canjea UNA vez, cambia la clave y cierra todas las sesiones.
+
+const PREFIJO_RECUPERAR = 'rc_';
+
+async function olvideClave(request, env) {
+  const cuerpo = await leerCuerpo(request);
+  const dato = String(cuerpo.dato || '').trim().toLowerCase().slice(0, 254);
+  if (!dato) return { ok: false, mensaje: 'Escribe tu usuario o tu correo.' };
+  if (!correoActivo(env)) return { ok: false, mensaje: 'La recuperación por correo todavía no está activa. Escríbenos y te ayudamos.' };
+  const control = await controlar(request, env, { token: cuerpo.token, captcha: true });
+  if (!control.ok) return control;
+  const respuesta = { ok: true, mensaje: 'Si esa cuenta tiene un correo guardado, te mandamos un enlace para cambiar la contraseña. Revisa también el spam. El enlace vence en ' + MINUTOS_RECUPERAR + ' minutos.' };
+  // Un mismo correo puede estar en varias cuentas: le llega un enlace por cada una (máximo 3), con su @usuario.
+  const { results } = dato.includes('@')
+    ? await env.DB.prepare('SELECT c.id_perfil, c.usuario, c.correo, p.nombre FROM cuentas c JOIN perfiles p ON p.id = c.id_perfil WHERE c.correo = ? LIMIT 3').bind(dato).all()
+    : await env.DB.prepare('SELECT c.id_perfil, c.usuario, c.correo, p.nombre FROM cuentas c JOIN perfiles p ON p.id = c.id_perfil WHERE c.usuario = ? LIMIT 1').bind(limpiarUsuario(dato)).all();
+  const base = (urlSegura(env.URL_APP) || new URL(request.url).origin).replace(/\/$/, '');
+  for (const c of results) {
+    if (!c.correo || !(await cuota(env, 'recuperar:' + c.id_perfil, RECUPERAR_POR_DIA))) continue;
+    const codigo = PREFIJO_RECUPERAR + alAzar(32);
+    await env.DB.prepare('INSERT INTO recuperaciones (token_hash, id_perfil, creado, vence) VALUES (?, ?, ?, ?)')
+      .bind(await hash(codigo), c.id_perfil, ahora(), new Date(Date.now() + MINUTOS_RECUPERAR * 60000).toISOString()).run();
+    const enlace = base + '/#clave=' + codigo;
+    const texto = 'Hola, ' + c.nombre + '. Alguien pidió cambiar la contraseña de tu cuenta @' + c.usuario + ' en Apetitosos. ' +
+      'Si fuiste tú, abre este enlace en los próximos ' + MINUTOS_RECUPERAR + ' minutos: ' + enlace + ' . Si no fuiste tú, ignora este correo: tu contraseña sigue igual.';
+    const html = '<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#312A20">' +
+      '<p>Hola, ' + escaparHtml(c.nombre) + '.</p><p>Alguien pidió cambiar la contraseña de tu cuenta <strong>@' + escaparHtml(c.usuario) + '</strong> en Apetitosos.</p>' +
+      '<p><a href="' + escaparHtml(enlace) + '" style="display:inline-block;padding:14px 22px;border-radius:28px;background:#F2C230;color:#312A20;font-weight:bold;text-decoration:none">Cambiar mi contraseña</a></p>' +
+      '<p style="font-size:14px;color:#6B5E4E">El enlace sirve una sola vez y vence en ' + MINUTOS_RECUPERAR + ' minutos. Si no fuiste tú, ignora este correo: tu contraseña sigue igual.</p></div>';
+    await mandarCorreo(env, { para: c.correo, asunto: 'Cambia tu contraseña de Apetitosos', texto, html });
+  }
+  return respuesta;
+}
+
+async function claveNueva(request, env) {
+  const cuerpo = await leerCuerpo(request);
+  const codigo = String(cuerpo.codigo || '');
+  const clave = String(cuerpo.clave || '');
+  if (!codigo.startsWith(PREFIJO_RECUPERAR) || codigo.length > 100) return { ok: false, vencido: true, mensaje: 'Ese enlace no sirve. Pide uno nuevo.' };
+  if (clave.length < 8) return { ok: false, campo: 'clave', mensaje: 'La contraseña debe tener al menos 8 caracteres.' };
+  if (clave.length > 200) return { ok: false, campo: 'clave', mensaje: 'Esa contraseña es demasiado larga.' };
+  const control = await controlar(request, env, {});
+  if (!control.ok) return control;
+  const huellaCodigo = await hash(codigo);
+  // Se marca como usado en la misma consulta que lo valida: dos clics simultáneos no pueden usarlo dos veces.
+  const f = await env.DB.prepare('UPDATE recuperaciones SET usado = ? WHERE token_hash = ? AND usado IS NULL AND vence > ? RETURNING id_perfil')
+    .bind(ahora(), huellaCodigo, new Date().toISOString()).first();
+  if (!f) return { ok: false, vencido: true, mensaje: 'Ese enlace ya se usó o se venció. Pide uno nuevo.' };
+  const sal = alAzar(16);
+  await env.DB.batch([
+    env.DB.prepare('UPDATE cuentas SET clave_hash = ?, sal = ?, intentos = 0, bloqueo_hasta = NULL WHERE id_perfil = ?').bind(await huellaClave(clave, sal), sal, f.id_perfil),
+    // Con la clave nueva se cierran todas las sesiones abiertas (por si la vieja estaba en manos de otro)
+    env.DB.prepare('DELETE FROM sesiones WHERE id_perfil = ?').bind(f.id_perfil),
+    env.DB.prepare('DELETE FROM recuperaciones WHERE id_perfil = ? AND token_hash <> ?').bind(f.id_perfil, huellaCodigo)
+  ]);
+  const cu = await env.DB.prepare('SELECT usuario FROM cuentas WHERE id_perfil = ?').bind(f.id_perfil).first();
+  return { ok: true, token: await nuevaSesion(env, f.id_perfil), perfil: await perfilDe(env, f.id_perfil), usuario: cu ? cu.usuario : '' };
+}
+
+// ====================== MUELA DE ORO (ranking de participación) ======================
+// Puntos desde MUELA_DESDE: reseña con texto 3, anotación sin texto 1, voto 1. Tope de 10 por persona y por día.
+// "todos" muestra el top 20 de quienes no apagaron el ranking general. "amigos" muestra a tus amigos y a ti.
+// En los dos casos llega tu propio puesto, aunque no estés en el top.
+
+function muelaDesde(env) { return /^\d{4}-\d{2}-\d{2}$/.test(env.MUELA_DESDE || '') ? env.MUELA_DESDE : MUELA_DESDE; }
+
+async function muelaDeOro(request, env, url) {
+  const usuario = await usuarioDe(request, env);
+  if (!usuario) return { ok: false, sesion: true, mensaje: 'Entra a tu cuenta para ver la Muela de oro.' };
+  const amigos = url.searchParams.get('de') === 'amigos';
+  const desde = muelaDesde(env);
+  // Quiénes entran en la cuenta: en "amigos", tú y tus amigos. En "todos", quienes aceptan salir y tú.
+  const quienes = amigos
+    ? 'SELECT b FROM amistades WHERE a = ?1 UNION SELECT ?1'
+    : 'SELECT id FROM perfiles WHERE en_ranking = 1 UNION SELECT ?1';
+  const { results } = await env.DB.prepare(
+    'WITH acciones AS (' +
+    '  SELECT id_perfil, substr(creado, 1, 10) AS dia, CASE WHEN length(trim(COALESCE(resena, \'\'))) >= ?3 THEN ?4 ELSE ?5 END AS pts, ' +
+    '         CASE WHEN length(trim(COALESCE(resena, \'\'))) >= ?3 THEN 1 ELSE 0 END AS es_resena, 1 AS es_anotacion, 0 AS es_voto ' +
+    '  FROM entradas WHERE creado >= ?2 AND id_perfil IN (' + quienes + ')' +
+    '  UNION ALL ' +
+    '  SELECT id_perfil, substr(fecha, 1, 10), ?6, 0, 0, 1 FROM votos WHERE fecha >= ?2 AND id_perfil IN (' + quienes + ')' +
+    '), dias AS (' +
+    '  SELECT id_perfil, MIN(SUM(pts), ?7) AS pts, SUM(es_resena) AS resenas, SUM(es_anotacion) AS anotaciones, SUM(es_voto) AS votos FROM acciones GROUP BY id_perfil, dia' +
+    ') ' +
+    'SELECT d.id_perfil, SUM(d.pts) AS puntos, SUM(d.resenas) AS resenas, SUM(d.anotaciones) AS anotaciones, SUM(d.votos) AS votos, p.nombre, p.avatar, c.usuario ' +
+    'FROM dias d JOIN perfiles p ON p.id = d.id_perfil LEFT JOIN cuentas c ON c.id_perfil = p.id ' +
+    'GROUP BY d.id_perfil ORDER BY puntos DESC, resenas DESC, p.nombre LIMIT 2000'
+  ).bind(usuario.id, desde, RESENA_CON_PUNTOS, PUNTOS_RESENA, PUNTOS_ANOTACION, PUNTOS_VOTO, PUNTOS_TOPE_DIA).all();
+  // Empates comparten puesto (1, 2, 2, 4…)
+  let puesto = 0, anterior = null;
+  const filas = results.map((f, i) => {
+    const pts = Number(f.puntos) || 0;
+    if (pts !== anterior) { puesto = i + 1; anterior = pts; }
+    return {
+      puesto, id: f.id_perfil, nombre: f.nombre, usuario: f.usuario || null, avatar: leerAvatar(f.avatar), tu: f.id_perfil === usuario.id,
+      puntos: pts, resenas: Number(f.resenas) || 0, anotaciones: Number(f.anotaciones) || 0, votos: Number(f.votos) || 0
+    };
+  });
+  const yo = filas.find((f) => f.tu) || null;
+  return { ok: true, de: amigos ? 'amigos' : 'todos', desde, participantes: filas.length, top: filas.slice(0, 20), yo };
+}
+
+// ====================== CORREO ======================
+// Se activa solo si están RESEND_API_KEY (secreto) y CORREO_DESDE. El remitente tiene que ser de un dominio
+// verificado en Resend (por ejemplo "Apetitosos <hola@tudominio.co>").
+
+function correoActivo(env) { return !!(env.RESEND_API_KEY && env.CORREO_DESDE); }
+
+async function mandarCorreo(env, { para, asunto, texto, html, llave }) {
+  const cabeceras = { Authorization: 'Bearer ' + env.RESEND_API_KEY, 'content-type': 'application/json' };
+  if (llave) cabeceras['Idempotency-Key'] = llave;
+  try {
+    const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: cabeceras, body: JSON.stringify({ from: env.CORREO_DESDE, to: [para], subject: asunto, text: texto, html }) });
+    if (!r.ok) console.error('correo', asunto, r.status);
+    return r.ok;
+  } catch (e) {
+    console.error('correo', asunto, e && e.message);
+    return false;
+  }
+}
+
+/** 'qr' si la acción viene de alguien que llegó escaneando el afiche de un local. */
+function origenDe(cuerpo) { return cuerpo && cuerpo.origen === 'qr' ? 'qr' : null; }
+
 // ====================== CORREO DEL RESUMEN (31 de diciembre) ======================
 // Se activa solo si están RESEND_API_KEY (secreto), CORREO_DESDE y URL_APP.
 // El cron corre cada hora del 31 de diciembre y manda hasta 40 correos por vuelta
 // (Cloudflare gratis permite 50 llamadas hacia afuera por vuelta).
 
 async function mandarCorreosResumen(env) {
-  if (!env.RESEND_API_KEY || !env.CORREO_DESDE || !env.URL_APP) return 0;
+  if (!correoActivo(env) || !env.URL_APP) return 0;
   // Solo desde el día del resumen y desde las 9 a. m. de Bogotá (UTC−5, sin horario de verano)
   const bogota = new Date(Date.now() - 5 * 3600000).toISOString();
   const desde = /^\d{4}-\d{2}-\d{2}$/.test(env.RESUMEN_DESDE || '') ? env.RESUMEN_DESDE : '2026-12-31';
@@ -658,17 +807,7 @@ async function mandarCorreosResumen(env) {
     const html = '<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#312A20">' +
       '<p>Hola, ' + escaparHtml(f.nombre) + '.</p><p>Este diciembre anotaste ' + f.sitios + (f.sitios === 1 ? ' buñuelo' : ' buñuelos') + ' en Apetitosos. Tu resumen ya está listo.</p>' +
       '<p><a href="' + escaparHtml(enlace) + '" style="display:inline-block;padding:14px 22px;border-radius:28px;background:#F2C230;color:#312A20;font-weight:bold;text-decoration:none">Ver mi resumen buñuelero</a></p></div>';
-    let bien = false;
-    try {
-      const r = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY, 'content-type': 'application/json', 'Idempotency-Key': 'resumen-' + desde + '-' + f.id_perfil },
-        body: JSON.stringify({ from: env.CORREO_DESDE, to: [f.correo], subject: 'Tu temporada en buñuelos ya está servida', text: texto, html })
-      });
-      bien = r.ok;
-    } catch (e) {
-      console.error('correo del resumen', f.id_perfil, e && e.message);
-    }
+    const bien = await mandarCorreo(env, { para: f.correo, asunto: 'Tu temporada en buñuelos ya está servida', texto, html, llave: 'resumen-' + desde + '-' + f.id_perfil });
     // Un destinatario que falla no detiene a los demás: vuelve a la fila para la próxima vuelta.
     await env.DB.prepare('UPDATE cuentas SET avisado = ? WHERE id_perfil = ?').bind(bien ? ahora() : null, f.id_perfil).run();
     if (bien) enviados++;
@@ -676,11 +815,12 @@ async function mandarCorreosResumen(env) {
   return enviados;
 }
 
-/** Limpieza diaria: sesiones vencidas, conteos viejos y bloqueos de clave que ya pasaron. */
+/** Limpieza diaria: sesiones vencidas, conteos viejos, enlaces de recuperación viejos y bloqueos de clave que ya pasaron. */
 async function limpiar(env) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM sesiones WHERE vence < ?').bind(new Date().toISOString()),
     env.DB.prepare('DELETE FROM limites WHERE dia < ?').bind(diasAtras(3)),
+    env.DB.prepare('DELETE FROM recuperaciones WHERE vence < ?').bind(new Date(Date.now() - 86400000).toISOString()),
     env.DB.prepare('UPDATE cuentas SET bloqueo_hasta = NULL, intentos = 0 WHERE bloqueo_hasta IS NOT NULL AND bloqueo_hasta < ?').bind(new Date().toISOString())
   ]);
 }
@@ -703,7 +843,7 @@ async function usuarioDe(request, env) {
   return usuarioDeSesionPropia(env, token);
 }
 
-function aPerfil(f) { return f ? { id: f.id, nombre: f.nombre, color: f.color, codigo: f.codigo, cuatro: f.cuatro || null, avatar: leerAvatar(f.avatar) } : null; }
+function aPerfil(f) { return f ? { id: f.id, nombre: f.nombre, color: f.color, codigo: f.codigo, cuatro: f.cuatro || null, avatar: leerAvatar(f.avatar), enRanking: f.en_ranking !== 0 } : null; }
 
 // Avatar: personaje + gesto + color del círculo + frase corta. Se guarda como JSON en perfiles.avatar.
 const PERSONAJES = ['oso', 'zorro', 'perro', 'coneja', 'gata'];
@@ -782,7 +922,7 @@ async function yo(request, env) {
 
 /** Nombre de quien invita, para la pantalla de invitación. Va por POST (el código no queda en URLs) y gasta cupo. */
 async function verInvitacion(request, env) {
-  const control = await controlar(request, env, null, false, true);
+  const control = await controlar(request, env, {});
   if (!control.ok) return control;
   const c = String((await leerCuerpo(request)).codigo || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
   const f = c && await env.DB.prepare('SELECT nombre FROM perfiles WHERE codigo = ?').bind(c).first();
@@ -795,7 +935,7 @@ async function guardarPerfil(request, env) {
   const cuerpo = await leerCuerpo(request);
   const nombre = limpiarTexto(cuerpo.nombre, 30);
   if (nombre.length < 2) return { ok: false, mensaje: 'Escribe cómo quieres que te vean tus amigos (mínimo 2 letras).' };
-  const control = await controlar(request, env, null, false, true);
+  const control = await controlar(request, env, { perfil: usuario.id });
   if (!control.ok) return control;
 
   const existe = await perfilDe(env, usuario.id);
@@ -820,7 +960,7 @@ async function agregarAmigo(request, env) {
   const perfil = await perfilDe(env, usuario.id);
   if (!perfil) return { ok: false, sinPerfil: true, mensaje: 'Primero elige tu nombre.' };
   // El cupo se gasta ANTES de consultar el código: así no sirve para probar códigos al azar.
-  const control = await controlar(request, env, null, false, true);
+  const control = await controlar(request, env, { perfil: perfil.id });
   if (!control.ok) return control;
   if (!(await cuota(env, 'canje:' + perfil.id, CANJES_POR_DIA))) return { ok: false, mensaje: 'Aceptaste muchas invitaciones hoy. Vuelve mañana.' };
   const cuerpo = await leerCuerpo(request);
@@ -892,7 +1032,7 @@ async function mandarSolicitud(request, env) {
   const otro = id && id !== perfil.id && await perfilDe(env, id);
   if (!otro) return { ok: false, mensaje: 'No encontramos a esa persona.' };
   if (await env.DB.prepare('SELECT 1 FROM amistades WHERE a = ? AND b = ?').bind(perfil.id, otro.id).first()) return { ok: true, estado: 'amigo' };
-  const control = await controlar(request, env, null, false, true);
+  const control = await controlar(request, env, { perfil: perfil.id });
   if (!control.ok) return control;
   const cuantos = await env.DB.prepare('SELECT COUNT(*) AS n FROM amistades WHERE a = ?').bind(perfil.id).first();
   if (cuantos && cuantos.n >= MAX_AMIGOS) return { ok: false, mensaje: 'Ya tienes muchísimos amigos en la app.' };
@@ -948,10 +1088,14 @@ function nuevoCodigo() {
 // ====================== CAPTCHA Y TOPE DIARIO ======================
 
 /**
- * Revisa el captcha (si hay secreto configurado) y suma una acción al tope diario de esa conexión.
+ * Revisa el captcha (si se pide y hay secreto configurado) y suma una acción a los topes del día.
+ * opciones: { token, captcha: true si la acción pide captcha, perfil: id de la cuenta si hay sesión }.
+ * Con sesión cuentan dos topes: el de la cuenta (ACCIONES_POR_CUENTA) y uno de red muy alto.
+ * Sin sesión (crear cuenta, entrar, recuperar clave) solo cuenta el de la IP.
  * La IP nunca se guarda tal cual: se guarda cifrada (hash) con una sal secreta.
  */
-async function controlar(request, env, token, esSitioNuevo, sinCaptcha) {
+async function controlar(request, env, opciones) {
+  const { token, captcha, perfil } = opciones || {};
   const ip = request.headers.get('CF-Connecting-IP') || '';
   // Sin IP_SALT no se guarda nada: así nunca queda un hash de IP que se pueda revertir con una sal conocida.
   if (!env.IP_SALT) {
@@ -960,7 +1104,7 @@ async function controlar(request, env, token, esSitioNuevo, sinCaptcha) {
   }
   const ipHash = await hash(env.IP_SALT + '|' + ip);
 
-  if (!sinCaptcha && env.TURNSTILE_SECRET) {
+  if (captcha && env.TURNSTILE_SECRET) {
     if (!token) return { ok: false, captcha: true, mensaje: 'No pudimos comprobar que no eres un robot. Intenta de nuevo.' };
     const form = new FormData();
     form.append('secret', env.TURNSTILE_SECRET);
@@ -971,17 +1115,15 @@ async function controlar(request, env, token, esSitioNuevo, sinCaptcha) {
     if (!v.success) return { ok: false, captcha: true, mensaje: 'No pudimos comprobar que no eres un robot. Recarga la página e intenta de nuevo.' };
   }
 
-  const dia = ahora().slice(0, 10);
   const fila = await env.DB.prepare(
     'INSERT INTO limites (ip_hash, dia, acciones) VALUES (?, ?, 1) ON CONFLICT(ip_hash, dia) DO UPDATE SET acciones = acciones + 1 RETURNING acciones'
-  ).bind(ipHash, dia).first();
-  if (fila && fila.acciones > ACCIONES_POR_DIA) {
-    return { ok: false, mensaje: 'Llegaste al límite de acciones por hoy. Vuelve mañana.' };
+  ).bind(ipHash, ahora().slice(0, 10)).first();
+  const topeRed = perfil ? ACCIONES_POR_IP_CON_CUENTA : ACCIONES_POR_IP_SIN_CUENTA;
+  if (fila && fila.acciones > topeRed) {
+    return { ok: false, mensaje: 'Hay demasiada actividad desde esta conexión hoy. Intenta más tarde o desde otra red.' };
   }
-  if (esSitioNuevo) {
-    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM votos v JOIN lugares l ON l.id = v.id_lugar AND l.creador = v.id_dispositivo WHERE v.ip_hash = ? AND substr(v.fecha, 1, 10) = ?")
-      .bind(ipHash, dia).first();
-    if (n && n.n >= SITIOS_POR_DIA) return { ok: false, mensaje: 'Ya marcaste muchos sitios hoy. Vuelve mañana para agregar más.' };
+  if (perfil && !(await cuota(env, 'cuenta:' + perfil, ACCIONES_POR_CUENTA))) {
+    return { ok: false, mensaje: 'Llegaste al límite de acciones por hoy. Vuelve mañana.' };
   }
   return { ok: true, ipHash };
 }

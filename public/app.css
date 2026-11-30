@@ -526,3 +526,36 @@ body.hoja-completa .pie { display: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* ---------- Muela de oro (ranking de participación) ---------- */
+.muela-cabeza { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 14px 16px; border-radius: 24px; background: var(--chocolate); color: var(--leche); }
+.muela-cabeza img { flex: 0 0 auto; width: 72px; height: 72px; object-fit: contain; }
+.muela-cabeza h2 { margin: 0; font-size: 1.3rem; color: var(--mostaza); }
+.muela-cabeza p { margin: 4px 0 0; font-size: .9rem; line-height: 1.35; }
+.muela-cabeza .muela-aliado { font-size: .78rem; opacity: .8; }
+.muela-tu { margin-top: 12px; padding: 14px 18px; border-radius: 22px; background: var(--mostaza); }
+.muela-tu p { margin: 0; line-height: 1.35; }
+.muela-tu .grande { font-size: 2rem; font-weight: 800; line-height: 1.1; margin: 2px 0 4px; }
+.muela-tu .grande span { font-size: 1rem; font-weight: 600; }
+.muela-lista { list-style: none; margin: 14px 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.fila-muela { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 8px; border-radius: 22px; background: var(--leche); }
+.fila-muela.tu { box-shadow: inset 0 0 0 2px var(--chocolate); }
+.fila-muela .puesto { flex: 0 0 auto; min-width: 30px; height: 30px; padding: 0 7px; border-radius: 15px; background: var(--tostada); font-weight: 700; font-size: .85rem; line-height: 30px; text-align: center; }
+.fila-muela.p1 .puesto { background: #E9B92C; box-shadow: 0 0 0 2px var(--chocolate); }
+.fila-muela.p2 .puesto { background: #C9CDD2; box-shadow: 0 0 0 2px var(--chocolate); }
+.fila-muela.p3 .puesto { background: #CD8B55; box-shadow: 0 0 0 2px var(--chocolate); }
+.fila-muela > button.abrir { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px 0; border: 0; background: none; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.fila-muela > button.abrir[tabindex="-1"] { cursor: default; }
+.fila-muela strong { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fila-muela small { display: block; color: var(--gris); font-size: .8rem; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fila-muela .pts { flex: 0 0 auto; min-width: 34px; text-align: right; font-size: 1.15rem; }
+.muela-salto { text-align: center; color: var(--gris); font-weight: 700; letter-spacing: .2em; }
+.tarjeta-muela { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 16px; padding: 10px 16px 10px 10px; border: 0; border-radius: 22px; background: var(--chocolate); color: var(--leche); text-align: left; font: inherit; cursor: pointer; }
+.tarjeta-muela img { flex: 0 0 auto; width: 52px; height: 52px; object-fit: contain; }
+.tarjeta-muela > span:nth-of-type(1) { flex: 1 1 auto; min-width: 0; }
+.tarjeta-muela strong { display: block; color: var(--mostaza); font-size: 1.05rem; }
+.tarjeta-muela small { display: block; font-size: .86rem; opacity: .9; }
+.como-lista { margin: 0 0 12px; padding-left: 20px; line-height: 1.45; }
+.como-lista li { margin-bottom: 8px; }
+.afiche-enlace { margin: 12px 0 0; text-align: center; font-size: .84rem; }
+.afiche-enlace a { color: var(--gris); }

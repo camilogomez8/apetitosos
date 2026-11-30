@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Afiche con QR · Apetitosos</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+  :root { --crema: #FBF6EC; --leche: #FFFDF8; --tostada: #F1E2C8; --chocolate: #3B2A1E; --gris: #6B5A48; --mostaza: #F2C230; --rojo: #C8322B; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Outfit', system-ui, sans-serif; color: var(--chocolate); background: var(--crema); }
+  .controles { max-width: 720px; margin: 0 auto; padding: 24px 22px 8px; }
+  .controles h1 { margin: 0 0 6px; font-size: 1.5rem; }
+  .controles p { margin: 0 0 14px; color: var(--gris); line-height: 1.45; }
+  .controles input { width: 100%; min-height: 50px; padding: 0 18px; border: 2px solid var(--chocolate); border-radius: 26px; font: inherit; background: var(--leche); }
+  .resultados { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+  .resultados button { width: 100%; min-height: 48px; padding: 8px 16px; border: 0; border-radius: 18px; background: var(--leche); text-align: left; font: inherit; cursor: pointer; }
+  .resultados small { color: var(--gris); }
+  .botones { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0 0; }
+  .botones button, .botones a { min-height: 48px; padding: 0 22px; border-radius: 26px; border: 2px solid var(--chocolate); background: transparent; font: inherit; font-weight: 600; color: inherit; text-decoration: none; display: inline-flex; align-items: center; cursor: pointer; }
+  .botones .principal { background: var(--mostaza); border-color: var(--mostaza); }
+  /* El afiche: proporción de una hoja carta (21,6 × 27,9 cm) */
+  .hoja { width: min(720px, calc(100vw - 44px)); aspect-ratio: 216 / 279; margin: 18px auto 40px; background: var(--mostaza); border-radius: 18px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 10px 24px rgba(59, 42, 30, .18); container-type: inline-size; }
+  .arriba { padding: 6cqw 7cqw 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 3cqw; }
+  .pre { font-family: 'IBM Plex Mono', monospace; font-size: 2.1cqw; letter-spacing: .06em; margin: 0 0 1.6cqw; }
+  .pregunta { margin: 0; font-size: 7.2cqw; line-height: .98; font-weight: 800; }
+  .oso { width: 17cqw; height: auto; flex: 0 0 auto; }
+  .tarjeta { margin: 3cqw 7cqw 0; padding: 3.6cqw 4.5cqw; border-radius: 5cqw; background: var(--leche); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; flex: 1 1 0; min-height: 0; }
+  .nombre { margin: 0; font-size: 5.4cqw; font-weight: 800; line-height: 1.05; }
+  .barrio { margin: 1cqw 0 0; color: var(--gris); font-size: 2.8cqw; font-weight: 600; }
+  .qr { width: 38cqw; height: 38cqw; margin: 2.6cqw 0 2.2cqw; }
+  .qr svg { width: 100%; height: 100%; display: block; }
+  .instruccion { margin: 0; font-size: 3.1cqw; font-weight: 600; line-height: 1.25; max-width: 72cqw; }
+  .url { margin: 1.4cqw 0 0; font-family: 'IBM Plex Mono', monospace; font-size: 1.9cqw; color: var(--gris); word-break: break-all; }
+  .abajo { flex: 0 0 auto; padding: 3cqw 7cqw 3.6cqw; display: flex; align-items: center; justify-content: space-between; gap: 3cqw; }
+  .abajo .marca { font-size: 2.3cqw; font-weight: 600; line-height: 1.3; }
+  .abajo .marca b { font-size: 3.4cqw; display: block; }
+  .logos { display: flex; align-items: center; gap: 3cqw; }
+  .logos img.ee { width: 26cqw; height: auto; }
+  .aliado { text-align: right; font-size: 1.7cqw; font-weight: 600; }
+  .aliado img { display: block; height: 6cqw; width: auto; margin-top: .6cqw; margin-left: auto; }
+  [hidden] { display: none !important; }
+  @page { size: letter portrait; margin: 0; }
+  @media print {
+    body { background: #fff; }
+    .controles { display: none; }
+    .hoja { width: 21.6cm; height: 27.9cm; aspect-ratio: auto; margin: 0; border-radius: 0; box-shadow: none; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+<section class="controles">
+  <h1>Afiche con QR para el local</h1>
+  <p id="explicacion">Busca el sitio, imprime el afiche y pégalo donde la gente compra. Quien lo escanee llega directo a la ficha del local para votar y calificar su buñuelo.</p>
+  <label><span style="position:absolute;left:-9999px">Buscar el sitio</span><input id="buscar" type="search" placeholder="Escribe el nombre del sitio o el barrio" autocomplete="off"></label>
+  <ul class="resultados" id="resultados"></ul>
+  <div class="botones" id="botones" hidden>
+    <button type="button" class="principal" id="imprimir">Imprimir o guardar en PDF</button>
+    <button type="button" id="otro">Elegir otro sitio</button>
+    <a id="probar" target="_blank" rel="noopener" href="/">Probar el enlace</a>
+  </div>
+</section>
+
+<article class="hoja" id="afiche" hidden aria-label="Vista previa del afiche">
+  <div class="arriba">
+    <div>
+      <p class="pre">TEMPORADA DE BUÑUELOS · BOGOTÁ</p>
+      <h2 class="pregunta">¿Qué tal estuvo tu buñuelo?</h2>
+    </div>
+    <img class="oso" src="/img/oso-celebra.webp" alt="">
+  </div>
+  <div class="tarjeta">
+    <p class="nombre" id="a-nombre"></p>
+    <p class="barrio" id="a-barrio"></p>
+    <div class="qr" id="a-qr" role="img" aria-label="Código QR"></div>
+    <p class="instruccion">Escanéalo con la cámara de tu celular, califícalo y vota si es el mejor de Bogotá.</p>
+    <p class="url" id="a-url"></p>
+  </div>
+  <div class="abajo">
+    <p class="marca"><b>Apetitosos</b>¿Dónde está el mejor buñuelo de Bogotá?</p>
+    <div class="logos">
+      <img class="ee" src="/img/el-espectador.webp" alt="El Espectador">
+      <div class="aliado" id="a-aliado" hidden>Con el apoyo de<img id="a-aliado-logo" alt=""></div>
+    </div>
+  </div>
+</article>
+
+<script src="/vendor/qrcode.js"></script>
+<script src="/afiche.js"></script>
+</body>
+</html>
