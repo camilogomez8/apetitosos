@@ -1162,8 +1162,15 @@ function json(datos, estado = 200) {
   });
 }
 
+const MAX_CUERPO = 128 * 1024;   // 128 KB: ninguna ruta acepta cuerpos mayores
+
 async function leerCuerpo(request) {
-  try { return await request.json(); } catch { return {}; }
+  // Tope de tamaño antes de parsear: un body gigante no debe gastar CPU ni memoria.
+  const declarado = Number(request.headers.get('content-length') || 0);
+  if (declarado > MAX_CUERPO) return {};
+  const texto = await request.text().catch(() => '');
+  if (texto.length > MAX_CUERPO) return {};
+  try { return JSON.parse(texto); } catch { return {}; }
 }
 
 async function hash(texto) {
