@@ -84,7 +84,7 @@ export default {
         case 'POST /api/solicitud': return json(await mandarSolicitud(request, env));
         case 'POST /api/solicitud/responder': return json(await responderSolicitud(request, env));
         case 'POST /api/amigos/quitar': return json(await quitarAmigo(request, env));
-        case 'POST /api/csp': return await reporteCsp(request);
+        case 'POST /api/csp': return await reporteCsp(request, env);
         default: return json({ ok: false, mensaje: 'Ruta desconocida.' }, 404);
       }
     } catch (e) {
@@ -838,9 +838,14 @@ async function limpiar(env) {
 }
 
 /** Informes de la Content-Security-Policy (por ahora en modo solo-informe): quedan en los registros del Worker. */
-async function reporteCsp(request) {
-  const texto = (await request.text().catch(() => '')).slice(0, 2000);
-  console.warn('csp', texto);
+async function reporteCsp(request, env) {
+  // Cupo y tope de tamaño: la ingesta de reportes es anónima y no debe poder llenar los registros.
+  const declarado = Number(request.headers.get('content-length') || 0);
+  if (declarado > 10000) return new Response(null, { status: 204 });
+  const texto = await request.text().catch(() => '');
+  if (texto.length > 10000) return new Response(null, { status: 204 });
+  if (!(await cuota(env, 'csp', 2000))) return new Response(null, { status: 204 });
+  console.warn('csp', texto.slice(0, 2000));
   return new Response(null, { status: 204 });
 }
 function escaparHtml(t) { return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
