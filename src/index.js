@@ -549,9 +549,15 @@ async function entrar(request, env) {
   const control = await controlar(request, env, { token: cuerpo.token, captcha: true });
   if (!control.ok) return control;
   const c = await env.DB.prepare('SELECT id_perfil, clave_hash, sal, intentos, bloqueo_hasta FROM cuentas WHERE usuario = ?').bind(usuario).first();
-  // Bloqueo por cuenta: tras INTENTOS_CLAVE fallos seguidos, la cuenta no acepta contraseñas por MINUTOS_BLOQUEO.
-  if (c && c.bloqueo_hasta && Date.parse(c.bloqueo_hasta) > Date.now()) {
-    return { ok: false, bloqueada: true, mensaje: 'Hubo demasiados intentos con esta cuenta. Espera ' + MINUTOS_BLOQUEO + ' minutos e intenta de nuevo.' };
+  // Bloqueo por cuenta y por origen: tras INTENTOS_CLAVE fallos seguidos, esa cuenta deja de aceptar
+  // contraseñas por MINUTOS_BLOQUEO SOLO desde las conexiones que ya fallaron. Así quien mete 5 claves
+  // malas a propósito no deja fuera a la persona dueña de la cuenta desde su propia conexión.
+  if (c) {
+    const fallosOrigen = await env.DB.prepare('SELECT acciones FROM limites WHERE ip_hash = ? AND dia = ?')
+      .bind('fallo:' + c.id_perfil + ':' + control.ipHash, ahora().slice(0, 10)).first();
+    if (fallosOrigen && c.bloqueo_hasta && Date.parse(c.bloqueo_hasta) > Date.now()) {
+      return { ok: false, bloqueada: true, mensaje: 'Hubo demasiados intentos con esta cuenta desde esta conexión. Espera ' + MINUTOS_BLOQUEO + ' minutos e intenta de nuevo.' };
+    }
   }
   const huella = await huellaClave(clave, c ? c.sal : 'sin-cuenta');
   if (!c || !igualesSeguro(huella, c.clave_hash)) {
@@ -560,10 +566,16 @@ async function entrar(request, env) {
       const bloquear = fallos >= INTENTOS_CLAVE;
       await env.DB.prepare('UPDATE cuentas SET intentos = ?, bloqueo_hasta = ? WHERE id_perfil = ?')
         .bind(bloquear ? 0 : fallos, bloquear ? new Date(Date.now() + MINUTOS_BLOQUEO * 60000).toISOString() : null, c.id_perfil).run();
+      // Cada conexión guarda sus propios fallos: es lo que decide si el bloqueo le aplica.
+      await env.DB.prepare(
+        'INSERT INTO limites (ip_hash, dia, acciones) VALUES (?, ?, 1) ON CONFLICT(ip_hash, dia) DO UPDATE SET acciones = acciones + 1'
+      ).bind('fallo:' + c.id_perfil + ':' + control.ipHash, ahora().slice(0, 10)).run();
     }
     return { ok: false, mensaje: 'El usuario o la contraseña no coinciden.' };
   }
   if (c.intentos || c.bloqueo_hasta) await env.DB.prepare('UPDATE cuentas SET intentos = 0, bloqueo_hasta = NULL WHERE id_perfil = ?').bind(c.id_perfil).run();
+  // Quien entra bien desde una conexión deja de contar sus fallos anteriores desde ella.
+  await env.DB.prepare('DELETE FROM limites WHERE ip_hash = ?').bind('fallo:' + c.id_perfil + ':' + control.ipHash).run();
   const reclamo = await reclamarDispositivo(env, c.id_perfil, cuerpo.idDispositivo);
   return { ok: true, token: await nuevaSesion(env, c.id_perfil), perfil: await perfilDe(env, c.id_perfil), dispositivoAjeno: reclamo.ajeno };
 }
