@@ -52,7 +52,7 @@ La base local empieza vacía. Para tener sitios, agrégalos tocando el mapa en l
 
 Cada push a `main` publica solo (Cloudflare → Workers → apetitosos → Deployments). A mano: `npm run deploy`. `wrangler` está fijado a una versión exacta en `package.json`. En Workers Builds conviene que el comando de instalación sea `npm ci`.
 
-Los cambios de esquema **no** se aplican solos. Cada cambio va como archivo en `base/migraciones/`, se corre una vez contra producción **antes** de publicar el código que lo usa, y se refleja en `base/esquema.sql`:
+Los cambios de esquema **no** se aplican solos. Cada cambio va como archivo en `base/migraciones/`, se corre una vez contra producción **antes** de publicar el código que lo usa, y se refleja en `base/esquema.sql`. Excepción: `2026-12-01-unicidad-votos.sql` es un refuerzo opcional (el código ya garantiza la unicidad) y puede correrse cuando convenga:
 
 ```bash
 npx wrangler d1 export DB --remote --output respaldo-AAAA-MM-DD.sql     # respaldo primero
@@ -65,7 +65,7 @@ npx wrangler d1 execute DB --remote --file base/migraciones/AAAA-MM-DD-nombre.sq
 | --- | --- | --- | --- |
 | `MAPTILER_KEY` | var pública | Mapa (MapTiler). Restringir por dominio en el panel de MapTiler. | No carga el mapa |
 | `TURNSTILE_SITE_KEY` | var pública | Captcha de Cloudflare Turnstile en el navegador. Con ella, el script de Turnstile se carga solo cuando hace falta | Sin captcha y sin cargar el script |
-| `URL_APP` | var pública | Dirección pública de la app (p. ej. `https://apetitosos.co/`). Va en los correos, los QR y la imagen del resumen | El correo del 31 no sale. Los demás enlaces usan la dirección desde donde se abrió la app |
+| `URL_APP` | var pública | Dirección pública de la app (p. ej. `https://apetitosos.co/`). Va en los correos, los QR y la imagen del resumen | El correo del 31 no sale. Los demás enlaces usan la dirección desde donde se abrió la app. **Conviene ponerla siempre**: con ella vacía, el enlace de recuperación de contraseña se arma con la dirección de la petición |
 | `CORREO_DESDE` | var pública | Remitente del correo, p. ej. `Apetitosos <hola@dominio.co>`. El dominio tiene que estar verificado en Resend | No se mandan correos y "¿Olvidaste tu contraseña?" remite a Contacto |
 | `MUELA_DESDE` | var pública (opcional) | Fecha `AAAA-MM-DD` desde la que suman los puntos de la Muela de oro | `2026-11-01` |
 | `RESUMEN_DESDE` | var pública (opcional) | Fecha `AAAA-MM-DD` en que abre el resumen anual | `2026-12-31` |
