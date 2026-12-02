@@ -46,6 +46,9 @@ CREATE TABLE IF NOT EXISTS votos (
 );
 CREATE INDEX IF NOT EXISTS idx_votos_perfil ON votos(id_lugar, id_perfil);
 CREATE INDEX IF NOT EXISTS idx_votos_quien ON votos(id_perfil, fecha);
+-- Unicidad real del voto por cuenta (refuerzo; la sentencia de votar() ya la garantiza).
+-- En la base de producción se aplica con base/migraciones/2026-12-01-unicidad-votos.sql.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_votos_perfil_unico ON votos(id_lugar, id_perfil) WHERE id_perfil IS NOT NULL;
 
 -- Listas editoriales (las carga el equipo desde la consola de D1).
 CREATE TABLE IF NOT EXISTS listas (

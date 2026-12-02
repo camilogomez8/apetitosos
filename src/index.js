@@ -84,7 +84,7 @@ export default {
         case 'POST /api/solicitud': return json(await mandarSolicitud(request, env));
         case 'POST /api/solicitud/responder': return json(await responderSolicitud(request, env));
         case 'POST /api/amigos/quitar': return json(await quitarAmigo(request, env));
-        case 'POST /api/csp': return await reporteCsp(request);
+        case 'POST /api/csp': return await reporteCsp(request, env);
         default: return json({ ok: false, mensaje: 'Ruta desconocida.' }, 404);
       }
     } catch (e) {
@@ -196,12 +196,15 @@ async function votar(request, env) {
   if (!lugar) return { ok: false, mensaje: 'Ese sitio ya no está en el mapa.' };
 
   // Un voto por persona y por sitio, sin importar desde cuántos teléfonos entre.
+  // La comprobación y la escritura van en una sola sentencia: dos peticiones simultáneas
+  // con teléfonos distintos no pueden dejar dos votos de la misma cuenta.
   if (await env.DB.prepare('SELECT 1 FROM votos WHERE id_lugar = ? AND id_perfil = ? LIMIT 1').bind(idLugar, perfil.id).first()) {
     return { ok: false, yaVoto: true, lugar, mensaje: 'Ya votaste por este sitio.' };
   }
   const r = await env.DB.prepare(
-    'INSERT OR IGNORE INTO votos (id_lugar, plato, fecha, id_dispositivo, ip_hash, id_perfil, origen) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).bind(idLugar, PLATO, ahora(), idDispositivo, control.ipHash, perfil.id, origenDe(cuerpo)).run();
+    'INSERT OR IGNORE INTO votos (id_lugar, plato, fecha, id_dispositivo, ip_hash, id_perfil, origen) ' +
+    'SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM votos WHERE id_lugar = ? AND id_perfil = ?)'
+  ).bind(idLugar, PLATO, ahora(), idDispositivo, control.ipHash, perfil.id, origenDe(cuerpo), idLugar, perfil.id).run();
 
   if (!r.meta.changes) return { ok: false, yaVoto: true, lugar, mensaje: 'Ya votaste por este sitio desde este teléfono.' };
 
@@ -549,9 +552,15 @@ async function entrar(request, env) {
   const control = await controlar(request, env, { token: cuerpo.token, captcha: true });
   if (!control.ok) return control;
   const c = await env.DB.prepare('SELECT id_perfil, clave_hash, sal, intentos, bloqueo_hasta FROM cuentas WHERE usuario = ?').bind(usuario).first();
-  // Bloqueo por cuenta: tras INTENTOS_CLAVE fallos seguidos, la cuenta no acepta contraseñas por MINUTOS_BLOQUEO.
-  if (c && c.bloqueo_hasta && Date.parse(c.bloqueo_hasta) > Date.now()) {
-    return { ok: false, bloqueada: true, mensaje: 'Hubo demasiados intentos con esta cuenta. Espera ' + MINUTOS_BLOQUEO + ' minutos e intenta de nuevo.' };
+  // Bloqueo por cuenta y por origen: tras INTENTOS_CLAVE fallos seguidos, esa cuenta deja de aceptar
+  // contraseñas por MINUTOS_BLOQUEO SOLO desde las conexiones que ya fallaron. Así quien mete 5 claves
+  // malas a propósito no deja fuera a la persona dueña de la cuenta desde su propia conexión.
+  if (c) {
+    const fallosOrigen = await env.DB.prepare('SELECT acciones FROM limites WHERE ip_hash = ? AND dia = ?')
+      .bind('fallo:' + c.id_perfil + ':' + control.ipHash, ahora().slice(0, 10)).first();
+    if (fallosOrigen && c.bloqueo_hasta && Date.parse(c.bloqueo_hasta) > Date.now()) {
+      return { ok: false, bloqueada: true, mensaje: 'Hubo demasiados intentos con esta cuenta desde esta conexión. Espera ' + MINUTOS_BLOQUEO + ' minutos e intenta de nuevo.' };
+    }
   }
   const huella = await huellaClave(clave, c ? c.sal : 'sin-cuenta');
   if (!c || !igualesSeguro(huella, c.clave_hash)) {
@@ -560,10 +569,16 @@ async function entrar(request, env) {
       const bloquear = fallos >= INTENTOS_CLAVE;
       await env.DB.prepare('UPDATE cuentas SET intentos = ?, bloqueo_hasta = ? WHERE id_perfil = ?')
         .bind(bloquear ? 0 : fallos, bloquear ? new Date(Date.now() + MINUTOS_BLOQUEO * 60000).toISOString() : null, c.id_perfil).run();
+      // Cada conexión guarda sus propios fallos: es lo que decide si el bloqueo le aplica.
+      await env.DB.prepare(
+        'INSERT INTO limites (ip_hash, dia, acciones) VALUES (?, ?, 1) ON CONFLICT(ip_hash, dia) DO UPDATE SET acciones = acciones + 1'
+      ).bind('fallo:' + c.id_perfil + ':' + control.ipHash, ahora().slice(0, 10)).run();
     }
     return { ok: false, mensaje: 'El usuario o la contraseña no coinciden.' };
   }
   if (c.intentos || c.bloqueo_hasta) await env.DB.prepare('UPDATE cuentas SET intentos = 0, bloqueo_hasta = NULL WHERE id_perfil = ?').bind(c.id_perfil).run();
+  // Quien entra bien desde una conexión deja de contar sus fallos anteriores desde ella.
+  await env.DB.prepare('DELETE FROM limites WHERE ip_hash = ?').bind('fallo:' + c.id_perfil + ':' + control.ipHash).run();
   const reclamo = await reclamarDispositivo(env, c.id_perfil, cuerpo.idDispositivo);
   return { ok: true, token: await nuevaSesion(env, c.id_perfil), perfil: await perfilDe(env, c.id_perfil), dispositivoAjeno: reclamo.ajeno };
 }
@@ -826,9 +841,14 @@ async function limpiar(env) {
 }
 
 /** Informes de la Content-Security-Policy (por ahora en modo solo-informe): quedan en los registros del Worker. */
-async function reporteCsp(request) {
-  const texto = (await request.text().catch(() => '')).slice(0, 2000);
-  console.warn('csp', texto);
+async function reporteCsp(request, env) {
+  // Cupo y tope de tamaño: la ingesta de reportes es anónima y no debe poder llenar los registros.
+  const declarado = Number(request.headers.get('content-length') || 0);
+  if (declarado > 10000) return new Response(null, { status: 204 });
+  const texto = await request.text().catch(() => '');
+  if (texto.length > 10000) return new Response(null, { status: 204 });
+  if (!(await cuota(env, 'csp', 2000))) return new Response(null, { status: 204 });
+  console.warn('csp', texto.slice(0, 2000));
   return new Response(null, { status: 204 });
 }
 function escaparHtml(t) { return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
@@ -1145,8 +1165,15 @@ function json(datos, estado = 200) {
   });
 }
 
+const MAX_CUERPO = 128 * 1024;   // 128 KB: ninguna ruta acepta cuerpos mayores
+
 async function leerCuerpo(request) {
-  try { return await request.json(); } catch { return {}; }
+  // Tope de tamaño antes de parsear: un body gigante no debe gastar CPU ni memoria.
+  const declarado = Number(request.headers.get('content-length') || 0);
+  if (declarado > MAX_CUERPO) return {};
+  const texto = await request.text().catch(() => '');
+  if (texto.length > MAX_CUERPO) return {};
+  try { return JSON.parse(texto); } catch { return {}; }
 }
 
 async function hash(texto) {
